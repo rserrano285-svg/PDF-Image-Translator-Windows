@@ -2,6 +2,14 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Auditoría de traducción de imágenes (2026-11-28)
+
+- Se filtran palabras del OCR con confianza < 65, altura < 10 px o menos de 2 letras (basura como «EF yo»).
+- Las palabras se agrupan en **párrafos** y se traducen completos en vez de línea por línea.
+- Dos pasadas: primero se tapan todas las cajas (margen de 3 px) y después se dibujan todos los textos, para que ningún rectángulo borre una traducción.
+- El color de fondo se toma de la **mediana de un anillo** alrededor del párrafo.
+- Búsqueda **binaria** del tamaño de fuente con `measureText` para que el párrafo quepa en ancho y alto.
+
 ## Mejora — Nombre incremental al guardar (2026-11-28)
 
 - Al guardar un PDF o imagen se sugiere el nombre original con número: `nombre1.pdf`, `nombre2.pdf`, etc.

@@ -16,6 +16,7 @@ export interface OcrWord {
   y1: number;
   w: number;
   h: number;
+  confidence?: number;
 }
 
 export interface OcrResult {
@@ -68,6 +69,7 @@ export async function ocrImage(image: Blob | HTMLCanvasElement): Promise<OcrResu
               y1,
               w: Math.max(1, Math.round((b.x1 ?? 0) - x)),
               h: Math.max(1, y1 - y0),
+              confidence: typeof word.confidence === 'number' ? word.confidence : undefined,
             });
           }
         }

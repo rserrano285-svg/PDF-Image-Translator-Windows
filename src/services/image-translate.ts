@@ -111,9 +111,37 @@ function uniformBand(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
   return max - min < 55;
 }
 
-/** Agrupa las palabras del OCR en líneas por altura de baseline. */
+/** Mediana de un anillo limpio alrededor del párrafo. */
+function ringColor(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, pad = 4): Color {
+  const samples: Color[] = [];
+  const push = (sx: number, sy: number, sw: number, sh: number) => {
+    const area = readPixels(ctx, sx, sy, sw, sh);
+    if (!area) return;
+    const step = Math.max(1, Math.floor(area.w / 30));
+    for (let px = 0; px < area.w; px += step) {
+      for (const py of [0, area.h - 1]) {
+        const i = (py * area.w + px) * 4;
+        if (area.data[i + 3] > 200) samples.push({ r: area.data[i], g: area.data[i + 1], b: area.data[i + 2] });
+      }
+    }
+  };
+  push(x - pad, y - pad, w + pad * 2, pad);
+  push(x - pad, y + h, w + pad * 2, pad);
+  push(x - pad, y, pad, h);
+  push(x + w, y, pad, h);
+  if (!samples.length) return { r: 255, g: 255, b: 255 };
+  const median = (key: 'r' | 'g' | 'b') => samples.map((s) => s[key]).sort((a, b) => a - b)[Math.floor(samples.length / 2)];
+  return { r: median('r'), g: median('g'), b: median('b') };
+}
+
+/** Filtra ruido del OCR, agrupa en líneas y luego en párrafos completos. */
 function groupWordLines(words: OcrWord[]): WordLine[] {
-  const items = [...words].sort((a, b) => a.y0 - b.y0 || a.x - b.x);
+  const items = words
+    .filter((word) => {
+      const letters = (word.str.match(/\p{L}/gu) ?? []).length;
+      return (word.confidence ?? 100) >= 65 && word.h >= 10 && letters >= 2;
+    })
+    .sort((a, b) => a.y0 - b.y0 || a.x - b.x);
   const lines: WordLine[] = [];
   for (const item of items) {
     let best: WordLine | null = null;
@@ -146,13 +174,30 @@ function groupWordLines(words: OcrWord[]): WordLine[] {
     }
   }
   for (const line of lines) line.items.sort((a, b) => a.x - b.x);
-  return lines.sort((a, b) => a.y0 - b.y0);
+  lines.sort((a, b) => a.y0 - b.y0);
+
+  const paragraphs: WordLine[] = [];
+  for (const line of lines) {
+    const prev = paragraphs[paragraphs.length - 1];
+    const gap = prev ? line.y0 - prev.y1 : 0;
+    const sameColumn = prev && Math.abs(line.x - prev.x) < Math.max(24, (prev.x1 - prev.x) * 0.15);
+    if (prev && gap >= -4 && gap <= prev.h * 0.75 && sameColumn) {
+      prev.items.push(...line.items);
+      prev.x = Math.min(prev.x, line.x);
+      prev.x1 = Math.max(prev.x1, line.x1);
+      prev.y1 = Math.max(prev.y1, line.y1);
+    } else {
+      paragraphs.push({ ...line, items: [...line.items] });
+    }
+  }
+  return paragraphs;
 }
 
 /** Divide una línea en tramos de igual color (etiqueta roja + texto blanco). */
 function colorSegments(line: WordLine, ctx: CanvasRenderingContext2D): ColorSegment[] {
   const segments: ColorSegment[] = [];
-  for (const word of line.items) {
+  const words = [...line.items].sort((a, b) => a.y0 - b.y0 || a.x - b.x);
+  for (const word of words) {
     const x = Math.max(0, word.x - 1);
     const y = Math.max(0, word.y0 - 1);
     const w = Math.min(word.w + 2, ctx.canvas.width - x);
@@ -171,7 +216,7 @@ function colorSegments(line: WordLine, ctx: CanvasRenderingContext2D): ColorSegm
   return segments;
 }
 
-/** Dibuja la traducción reduciendo la fuente hasta que cabe en ancho y alto. */
+/** Búsqueda binaria del tamaño de fuente: el párrafo cabe en ancho y alto. */
 function drawFitted(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -184,32 +229,41 @@ function drawFitted(
   bold: boolean
 ): void {
   const words = text.split(/\s+/).filter(Boolean);
-  let size = Math.max(8, Math.min(baseSize, 40));
-  let rows: string[] = [];
-  for (; size >= 8; size -= 0.5) {
+  const wrap = (size: number): string[] => {
     ctx.font = `${bold ? 'bold ' : ''}${size}px sans-serif`;
-    rows = [];
+    const out: string[] = [];
     let current = '';
     for (const word of words) {
       const candidate = current ? current + ' ' + word : word;
       if (current && ctx.measureText(candidate).width > maxWidth) {
-        rows.push(current);
+        out.push(current);
         current = word;
       } else current = candidate;
     }
-    if (current) rows.push(current);
-    if (rows.every((row) => ctx.measureText(row).width <= maxWidth) && rows.length * size * 1.08 <= maxHeight) break;
+    if (current) out.push(current);
+    return out;
+  };
+  let lo = 6;
+  let hi = Math.max(6, Math.min(baseSize, 30));
+  let bestSize = hi;
+  let bestRows = wrap(hi);
+  for (let i = 0; i < 14; i += 1) {
+    const mid = (lo + hi) / 2;
+    const rows = wrap(mid);
+    const fits = rows.every((row) => ctx.measureText(row).width <= maxWidth) && rows.length * mid * 1.08 <= maxHeight;
+    if (fits) {
+      bestSize = mid;
+      bestRows = rows;
+      lo = mid;
+    } else hi = mid;
   }
-  // Si no caben varias filas al tamaño mínimo, se fuerza una sola línea y se
-  // reduce la fuente para no tapar la línea siguiente.
-  if (rows.length * size * 1.08 > maxHeight) {
-    rows = [text];
-    ctx.font = `${bold ? 'bold ' : ''}${size}px sans-serif`;
-    const single = ctx.measureText(text).width;
-    if (single > maxWidth) {
-      size = Math.max(6, (size * maxWidth) / single);
-      ctx.font = `${bold ? 'bold ' : ''}${size}px sans-serif`;
-    }
+  let size = bestSize;
+  let rows = bestRows;
+  ctx.font = `${bold ? 'bold ' : ''}${size}px sans-serif`;
+  if (rows.length === 1 && ctx.measureText(rows[0]).width > maxWidth) {
+    let truncated = rows[0];
+    while (truncated.length > 1 && ctx.measureText(`${truncated}…`).width > maxWidth) truncated = truncated.slice(0, -1);
+    rows = [`${truncated}…`];
   }
   ctx.fillStyle = toHex(color);
   const lineHeight = size * 1.08;
@@ -306,6 +360,7 @@ export async function translateImageToCanvas(
       y1: word.y1 * scaleFactor,
       w: word.w * scaleFactor,
       h: word.h * scaleFactor,
+      confidence: word.confidence,
     }));
     const lines = groupWordLines(scaled);
     for (let i = 0; i < lines.length; i += 1) {
@@ -316,13 +371,17 @@ export async function translateImageToCanvas(
         : Math.max(line.h * 1.35, 20);
     }
 
+    const jobs: Array<{
+      left: number; top: number; boxW: number; boxH: number; bg: Color; maxH: number; base: number;
+      draws: Array<{ text: string; x: number; width: number; color: Color }>;
+    }> = [];
     for (const line of lines) {
       const full = line.items.map((word) => word.str).join(' ').replace(/\s+/g, ' ').trim();
       if (!/\p{L}/u.test(full)) continue;
-      const left = Math.max(0, line.x - 2);
-      const top = Math.max(0, line.y0 - 2);
-      const boxW = Math.min(line.x1 - left + 4, canvas.width - left);
-      const boxH = Math.min(line.maxH + 4, canvas.height - top);
+      const left = Math.max(0, line.x - 3);
+      const top = Math.max(0, line.y0 - 3);
+      const boxW = Math.min(line.x1 - left + 6, canvas.width - left);
+      const boxH = Math.min(line.maxH + 6, canvas.height - top);
       const bandH = Math.max(4, Math.round(line.h * 0.8));
       const bandY = top - bandH - 2 >= 0 ? top - bandH - 2 : top + boxH + 2;
       if (!uniformBand(ctx, left, bandY, boxW, bandH)) continue;
@@ -332,26 +391,31 @@ export async function translateImageToCanvas(
       for (const segment of segments) segment.out = await translateText(segment.text, to);
       if (!segments.some((segment) => segment.out.trim() && segment.out.trim() !== segment.text.trim())) continue;
 
-      const bg = modeColor(ctx, left, bandY, boxW, bandH) ?? { r: 255, g: 255, b: 255 };
-      ctx.fillStyle = toHex(bg);
-      ctx.fillRect(left, top, boxW, boxH);
-
+      const bg = ringColor(ctx, left, top, boxW, boxH, 4);
       const lineW = Math.max(24, line.x1 - line.x);
       const base = Math.max(9, Math.min(line.h * 0.85, 28));
-      // El ancho de cada segmento parte del ancho REAL de sus palabras; no se
-      // reduce por la longitud de la traducción (antes hacía la letra pequeña).
-      const weights = segments.map((segment) =>
-        Math.max(12, segment.x1 - segment.x0)
-      );
+      const weights = segments.map((segment) => Math.max(12, segment.x1 - segment.x0));
       const sumW = Math.max(1, weights.reduce((a, b) => a + b, 0));
+      const draws: Array<{ text: string; x: number; width: number; color: Color }> = [];
       let cursor = line.x;
       for (let index = 0; index < segments.length; index += 1) {
         const segment = segments[index];
         const originalWidth = weights[index];
         const segW = Math.max(originalWidth, (lineW * originalWidth) / sumW);
-        drawFitted(ctx, segment.out || segment.text, cursor, top, segW, line.maxH, base, segment.color, false);
+        draws.push({ text: segment.out || segment.text, x: cursor, width: segW, color: segment.color });
         cursor += segW + 2;
         translated.push(segment.out || segment.text);
+      }
+      jobs.push({ left, top, boxW, boxH, bg, maxH: line.maxH, base, draws });
+    }
+    // Primero se tapen todas las cajas; después se dibujen todos los textos.
+    for (const job of jobs) {
+      ctx.fillStyle = toHex(job.bg);
+      ctx.fillRect(job.left, job.top, job.boxW, job.boxH);
+    }
+    for (const job of jobs) {
+      for (const draw of job.draws) {
+        drawFitted(ctx, draw.text, draw.x, job.top, draw.width, job.maxH, job.base, draw.color, false);
       }
     }
   } else if (ocr.lines.length > 0) {
