@@ -92,6 +92,34 @@ function modeColor(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   return { r: best.r / best.count, g: best.g / best.count, b: best.b / best.count };
 }
 
+/** Borra el texto original estirando una franja limpia de arriba (funciona sobre fotos). */
+function fillRegion(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  const left = Math.max(0, Math.floor(x));
+  const top = Math.max(0, Math.floor(y));
+  const right = Math.min(ctx.canvas.width, Math.ceil(x + w));
+  const bottom = Math.min(ctx.canvas.height, Math.ceil(y + h));
+  const bw = right - left;
+  const bh = bottom - top;
+  if (bw <= 0 || bh <= 0) return;
+  const stripH = Math.max(3, Math.min(bh, Math.round(bh * 0.6)));
+  let sy = top - stripH - 2;
+  if (sy < 0) sy = top + bh + 2;
+  if (sy < 0 || sy + stripH > ctx.canvas.height) {
+    const color = modeColor(ctx, left, top, bw, bh) ?? { r: 255, g: 255, b: 255 };
+    ctx.fillStyle = toHex(color);
+    ctx.fillRect(left, top, bw, bh);
+    return;
+  }
+  const tmp = document.createElement('canvas');
+  tmp.width = bw;
+  tmp.height = stripH;
+  const tctx = tmp.getContext('2d');
+  if (!tctx) return;
+  tctx.drawImage(ctx.canvas, left, sy, bw, stripH, 0, 0, bw, stripH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(tmp, 0, 0, bw, stripH, left, top, bw, bh);
+}
+
 /** Agrupa las palabras del OCR en líneas por altura de baseline. */
 function groupWordLines(words: OcrWord[]): WordLine[] {
   const items = [...words].sort((a, b) => a.y0 - b.y0 || a.x - b.x);
@@ -309,9 +337,7 @@ export async function translateImageToCanvas(
       const top = Math.max(0, line.y0 - 2);
       const boxW = Math.min(line.x1 - left + 4, canvas.width - left);
       const boxH = Math.min(line.maxH + 4, canvas.height - top);
-      const bg = modeColor(ctx, left, top, boxW, boxH) ?? { r: 0, g: 0, b: 0 };
-      ctx.fillStyle = toHex(bg);
-      ctx.fillRect(left, top, boxW, boxH);
+      fillRegion(ctx, left, top, boxW, boxH);
 
       const lineW = Math.max(24, line.x1 - line.x);
       const base = Math.max(10, Math.min(line.h * 1.05, 48));

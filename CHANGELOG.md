@@ -1,6 +1,11 @@
 # Changelog — PDF Image Translator Windows
 
-Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.1).
+Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.2).
+
+## Mejora — Fondos con foto (2026-11-28)
+
+- `fillRegion` borra el texto estirando una franja limpia en vez de pintar un color sólido: conserva mejor las fotos y los fondos claros.
+- Se conservan las mejoras recibidas: una sola línea cuando el texto no cabe, ancho real de las palabras y fuentes Unicode.
 
 ## Corrección — Guardar en Descargas (2026-11-27)
 
