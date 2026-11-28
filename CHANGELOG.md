@@ -1,6 +1,11 @@
 # Changelog — PDF Image Translator Windows
 
-Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.2).
+Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
+
+## Mejora — Nombre incremental al guardar (2026-11-28)
+
+- Al guardar un PDF o imagen se sugiere el nombre original con número: `nombre1.pdf`, `nombre2.pdf`, etc.
+- El contador se guarda por nombre base en `localStorage`.
 
 ## Corrección — Texto sobre foto (2026-11-28)
 
@@ -9,7 +14,7 @@ Convención de versiones RS App: cada cambio visible se etiqueta con una V y se 
 
 ## Mejora — Fondos con foto (2026-11-28)
 
-- `fillRegion` borra el texto estirando una franja limpia en vez de pintar un color sólido: conserva mejor las fotos y los fondos claros.
+- Intento de borrado estirando una franja; se descartó porque la franja contenía texto y generaba manchones (ver corrección posterior).
 - Se conservan las mejoras recibidas: una sola línea cuando el texto no cabe, ancho real de las palabras y fuentes Unicode.
 
 ## Corrección — Guardar en Descargas (2026-11-27)

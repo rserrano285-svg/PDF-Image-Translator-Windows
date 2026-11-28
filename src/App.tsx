@@ -85,6 +85,23 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Nombre original + número incremental (nombre1.pdf, nombre2.pdf, ...). */
+function numberedName(name: string): string {
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  let number = 1;
+  try {
+    const counters = JSON.parse(window.localStorage.getItem('pdfTranslator:saveCounter') ?? '{}') as Record<string, number>;
+    number = (counters[base] ?? 0) + 1;
+    counters[base] = number;
+    window.localStorage.setItem('pdfTranslator:saveCounter', JSON.stringify(counters));
+  } catch {
+    // Sin localStorage se usa siempre 1.
+  }
+  return `${base}${number}${ext}`;
+}
+
 function readStoredDarkMode(): boolean {
   try {
     const stored = window.localStorage.getItem('pdfTranslator:dark');
@@ -185,6 +202,8 @@ export default function App() {
 
   async function saveWithPicker(e: React.MouseEvent<HTMLAnchorElement>) {
     if (!result) return;
+    const saveName = numberedName(result.downloadName);
+    e.currentTarget.download = saveName;
 
     // En Electron el diálogo se expone de forma segura mediante preload/contextBridge.
     const electronAPI = (window as unknown as {
@@ -198,7 +217,7 @@ export default function App() {
         const blob = await (await fetch(result.blobUrl)).blob();
         const bytes = new Uint8Array(await blob.arrayBuffer());
         const saved = await electronAPI.saveTranslatedFile({
-          name: result.downloadName,
+          name: saveName,
           bytes,
           filters: result.type === 'pdf'
             ? [{ name: 'PDF', extensions: ['pdf'] }]
@@ -221,7 +240,7 @@ export default function App() {
     e.preventDefault();
     try {
       const handle = await picker({
-        suggestedName: result.downloadName,
+        suggestedName: saveName,
         types: result.type === 'pdf'
           ? [{ description: 'PDF', accept: { 'application/pdf': ['.pdf'] } }]
           : [{ description: 'Imagen', accept: { 'image/*': ['.png', '.jpg', '.jpeg'] } }],
