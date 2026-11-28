@@ -2,6 +2,11 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.2).
 
+## Corrección — Texto sobre foto (2026-11-28)
+
+- `uniformBand`: si el fondo de la línea no es liso, se conserva el texto original en vez de destruir la foto.
+- Las líneas sobre fondo liso se rellenan con el color del borde limpio y se dibujan en una sola línea.
+
 ## Mejora — Fondos con foto (2026-11-28)
 
 - `fillRegion` borra el texto estirando una franja limpia en vez de pintar un color sólido: conserva mejor las fotos y los fondos claros.

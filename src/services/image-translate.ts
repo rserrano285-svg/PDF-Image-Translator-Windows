@@ -92,32 +92,23 @@ function modeColor(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   return { r: best.r / best.count, g: best.g / best.count, b: best.b / best.count };
 }
 
-/** Borra el texto original estirando una franja limpia de arriba (funciona sobre fotos). */
-function fillRegion(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
-  const left = Math.max(0, Math.floor(x));
-  const top = Math.max(0, Math.floor(y));
-  const right = Math.min(ctx.canvas.width, Math.ceil(x + w));
-  const bottom = Math.min(ctx.canvas.height, Math.ceil(y + h));
-  const bw = right - left;
-  const bh = bottom - top;
-  if (bw <= 0 || bh <= 0) return;
-  const stripH = Math.max(3, Math.min(bh, Math.round(bh * 0.6)));
-  let sy = top - stripH - 2;
-  if (sy < 0) sy = top + bh + 2;
-  if (sy < 0 || sy + stripH > ctx.canvas.height) {
-    const color = modeColor(ctx, left, top, bw, bh) ?? { r: 255, g: 255, b: 255 };
-    ctx.fillStyle = toHex(color);
-    ctx.fillRect(left, top, bw, bh);
-    return;
+/** ¿Es liso el fondo? Sobre foto se deja el texto original en vez de destruirlo. */
+function uniformBand(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): boolean {
+  const area = readPixels(ctx, x, y, w, h);
+  if (!area) return false;
+  let min = 255, max = 0;
+  const stepX = Math.max(1, Math.floor(area.w / 60));
+  const stepY = Math.max(1, Math.floor(area.h / 8));
+  for (let py = 0; py < area.h; py += stepY) {
+    for (let px = 0; px < area.w; px += stepX) {
+      const i = (py * area.w + px) * 4;
+      if (area.data[i + 3] < 200) continue;
+      const lum = 0.2126 * area.data[i] + 0.7152 * area.data[i + 1] + 0.0722 * area.data[i + 2];
+      min = Math.min(min, lum);
+      max = Math.max(max, lum);
+    }
   }
-  const tmp = document.createElement('canvas');
-  tmp.width = bw;
-  tmp.height = stripH;
-  const tctx = tmp.getContext('2d');
-  if (!tctx) return;
-  tctx.drawImage(ctx.canvas, left, sy, bw, stripH, 0, 0, bw, stripH);
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(tmp, 0, 0, bw, stripH, left, top, bw, bh);
+  return max - min < 55;
 }
 
 /** Agrupa las palabras del OCR en líneas por altura de baseline. */
@@ -328,19 +319,25 @@ export async function translateImageToCanvas(
     for (const line of lines) {
       const full = line.items.map((word) => word.str).join(' ').replace(/\s+/g, ' ').trim();
       if (!/\p{L}/u.test(full)) continue;
+      const left = Math.max(0, line.x - 2);
+      const top = Math.max(0, line.y0 - 2);
+      const boxW = Math.min(line.x1 - left + 4, canvas.width - left);
+      const boxH = Math.min(line.maxH + 4, canvas.height - top);
+      const bandH = Math.max(4, Math.round(line.h * 0.8));
+      const bandY = top - bandH - 2 >= 0 ? top - bandH - 2 : top + boxH + 2;
+      if (!uniformBand(ctx, left, bandY, boxW, bandH)) continue;
+
       const segments = colorSegments(line, ctx);
       // eslint-disable-next-line no-await-in-loop
       for (const segment of segments) segment.out = await translateText(segment.text, to);
       if (!segments.some((segment) => segment.out.trim() && segment.out.trim() !== segment.text.trim())) continue;
 
-      const left = Math.max(0, line.x - 2);
-      const top = Math.max(0, line.y0 - 2);
-      const boxW = Math.min(line.x1 - left + 4, canvas.width - left);
-      const boxH = Math.min(line.maxH + 4, canvas.height - top);
-      fillRegion(ctx, left, top, boxW, boxH);
+      const bg = modeColor(ctx, left, bandY, boxW, bandH) ?? { r: 255, g: 255, b: 255 };
+      ctx.fillStyle = toHex(bg);
+      ctx.fillRect(left, top, boxW, boxH);
 
       const lineW = Math.max(24, line.x1 - line.x);
-      const base = Math.max(10, Math.min(line.h * 1.05, 48));
+      const base = Math.max(9, Math.min(line.h * 0.85, 28));
       // El ancho de cada segmento parte del ancho REAL de sus palabras; no se
       // reduce por la longitud de la traducción (antes hacía la letra pequeña).
       const weights = segments.map((segment) =>
