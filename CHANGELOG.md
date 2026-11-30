@@ -2,6 +2,14 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Falsos títulos en la foto (2026-11-29)
+
+- Se ignoran palabras del OCR más grandes del 12 % del alto de la imagen o del 90 % del ancho (rayas amarillas y zonas claras del estadio).
+- La altura del título usa la **mediana** de las palabras, no la mayor.
+- Se descartan palabras de tamaño muy distinto al resto dentro del título.
+- Se rechazan bloques de más de 6 líneas o más del 25 % del alto de la imagen: se saltan en vez de borrar la foto.
+- La búsqueda de la línea vecina tiene un alcance máximo de 160 px y solo acepta una línea del mismo tamaño.
+
 ## Corrección — Línea superior del título (2026-11-29)
 
 - `ocr.ts` permite leer un bloque de texto recortado con una opción nueva.

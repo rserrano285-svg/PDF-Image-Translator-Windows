@@ -497,6 +497,12 @@ async function ocrRegion(canvas: HTMLCanvasElement, r: { x: number; y: number; w
     }));
 }
 
+function medianOf(values: number[]): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
 function overlapsMostly(a: OcrWord, b: OcrWord): boolean {
   const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
   const iy = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
@@ -585,6 +591,20 @@ export async function translateImageToCanvas(
     const jobs: Job[] = [];
 
     for (const p of paragraphs) {
+      if (relaxed) {
+        // Etapa 2: se descartan manchas o ruido de tamaño muy distinto al del título, y se
+        // rechazan bloques demasiado grandes (antes uno de esos borraba media foto).
+        const medH = medianOf(p.items.map((i) => i.h));
+        p.items = p.items.filter((i) => i.h >= medH * 0.6 && i.h <= medH * 1.6);
+        if (!p.items.length) continue;
+        p.x = Math.min(...p.items.map((i) => i.x));
+        p.x1 = Math.max(...p.items.map((i) => i.x + i.w));
+        p.y0 = Math.min(...p.items.map((i) => i.y0));
+        p.y1 = Math.max(...p.items.map((i) => i.y1));
+        p.h = Math.max(...p.items.map((i) => i.h));
+        const span = p.y1 - p.y0;
+        if (span > medH * 6 || span > canvas.height * 0.25 || p.h > canvas.height * 0.12) continue;
+      }
       const full = p.items.map((word) => word.str).join(' ').replace(/\s+/g, ' ').trim();
       if ((full.match(/\p{L}/gu) ?? []).length < 3) continue; // ruido: "EF", "o", símbolos…
       if (accept && !accept(full)) continue;
@@ -651,7 +671,7 @@ export async function translateImageToCanvas(
   // aceptan las que parecen texto real; así se descartan logos, marcas de agua y pintura facial.
   const pool: OcrWord[] = [];
   for (const wd of [...words, ...brightWords]) {
-    if ((wd.confidence ?? 100) < 45 || wd.h < 14) continue;
+    if ((wd.confidence ?? 100) < 45 || wd.h < 14 || wd.h > canvas.height * 0.12 || wd.w > canvas.width * 0.9) continue;
     if (!/^[^\p{L}]*[\p{L}'’-]{2,}[^\p{L}]{0,2}$/u.test(wd.str)) continue;
     if (coveredFraction({ x: wd.x, y: wd.y0, w: wd.w, h: wd.h }, doneBoxes) > 0.3) continue;
     if (pool.some((o) => overlapsMostly(o, wd))) continue;
@@ -661,22 +681,25 @@ export async function translateImageToCanvas(
   console.debug('[traductor] palabras candidatas (etapa 2):', pool.map((wd) => wd.str).join(' '));
   // Líneas vecinas: si se encontró una línea de título, se busca otra justo arriba o abajo
   // (la otra mitad del título suele escaparse del OCR general).
-  const anchors = groupWordLines(pool, true).filter(
-    (a) => a.h >= 20 && looksLikeText(a.items.map((wd) => wd.str).join(' '))
-  );
-  for (const a of anchors) {
-    const reach = Math.round(a.h * 2.4);
-    const gapPx = Math.round(a.h * 0.1);
-    const x0 = Math.max(0, Math.round(a.x - a.h));
+  const anchors = groupWordLines(pool, true)
+    .map((a) => ({ a, med: medianOf(a.items.map((wd) => wd.h)) }))
+    .filter(({ a, med }) => med >= 20 && a.y1 - a.y0 <= med * 6 && looksLikeText(a.items.map((wd) => wd.str).join(' ')));
+  for (const { a, med } of anchors) {
+    const reach = Math.min(160, Math.round(med * 2.2));
+    const gapPx = Math.round(med * 0.1);
+    const x0 = Math.max(0, Math.round(a.x - med));
     for (const dir of ['above', 'below'] as const) {
       const y0 = dir === 'above' ? Math.max(0, Math.round(a.y0) - reach) : Math.min(canvas.height, Math.round(a.y1) + gapPx);
       const y1 = dir === 'above' ? Math.max(0, Math.round(a.y0) - gapPx) : Math.min(canvas.height, Math.round(a.y1) + reach);
       if (y1 - y0 < 12 || canvas.width - x0 < 20) continue;
       // eslint-disable-next-line no-await-in-loop
-      const found = await ocrRegion(canvas, { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 }, a.h);
+      const found = (await ocrRegion(canvas, { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 }, med)).filter(
+        (wd) => wd.h <= canvas.height * 0.12 && wd.w <= canvas.width * 0.9
+      );
       for (const g of groupWordLines(found, true)) {
+        const gMed = medianOf(g.items.map((wd) => wd.h));
         const text = g.items.map((wd) => wd.str).join(' ');
-        if (!looksLikeText(text) || g.h < a.h * 0.6 || g.h > a.h * 1.5) continue;
+        if (!looksLikeText(text) || gMed < med * 0.7 || gMed > med * 1.4 || g.y1 - g.y0 > gMed * 2) continue;
         // eslint-disable-next-line no-console
         console.debug(`[traductor] línea vecina (${dir}):`, text);
         for (const wd of g.items) {
