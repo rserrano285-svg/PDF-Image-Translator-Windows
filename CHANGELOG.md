@@ -2,6 +2,16 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Reescritura de image-translate (2026-11-29)
+
+- Se elimina la segunda pasada que dibujaba encima de la traducción; el respaldo por líneas solo corre si el OCR por palabras no encontró nada.
+- La caja de borrado cubre el **párrafo completo**, con 3 px de margen.
+- Si el fondo es liso se rellena con la mediana del borde; si es foto o degradado se **interpola entre los cuatro bordes** en vez de pintar blanco.
+- Se conserva el color original del texto y solo se cambia a blanco/negro si no contrasta.
+- Se ignoran fragmentos con menos de 3 letras (ruido tipo «EF yo» o marcas de agua).
+- OCR a hasta **1600 px** con una pasada normal y otra invertida para texto blanco sobre fondo oscuro.
+- Los titulares en mayúsculas usan fuente condensada **Impact** y el texto se ajusta al cuadro.
+
 ## Corrección — Auditoría de traducción de imágenes (2026-11-28)
 
 - Se filtran palabras del OCR con confianza < 65, altura < 10 px o menos de 2 letras (basura como «EF yo»).
