@@ -99,22 +99,31 @@ function groupWordLines(words: OcrWord[], relaxed = false): WordLine[] {
       const letters = (word.str.match(/\p{L}/gu) ?? []).length;
       const hasDigit = /\d/.test(word.str);
       if (relaxed) return word.h >= 10 && (letters >= 1 || hasDigit);
-      return (word.confidence ?? 100) >= 65 && word.h >= 10 && (letters >= 2 || hasDigit);
+      // Los números sueltos ("19") suelen leerse con menos confianza que las letras.
+      const minConf = letters === 0 && hasDigit ? 40 : 65;
+      return (word.confidence ?? 100) >= minConf && word.h >= 10 && (letters >= 2 || hasDigit);
     })
     .sort((a, b) => a.y0 - b.y0 || a.x - b.x);
   const lines: WordLine[] = [];
   for (const item of items) {
     let best: WordLine | null = null;
-    let bestDiff = Infinity;
+    let bestOverlap = 0;
     for (const line of lines) {
-      const diff = Math.abs(line.y1 - item.y1);
-      const lineMedH = medianOf(line.items.map((i) => i.h));
+      // Misma línea = se solapan verticalmente (las cajas del OCR varían mucho en títulos con
+      // sombra) y las letras tienen un tamaño parecido ("119" gigante no absorbe el resto).
+      const overlap = Math.min(line.y1, item.y1) - Math.max(line.y0, item.y0);
+      const frac = overlap / Math.max(1, Math.min(item.h, line.y1 - line.y0));
+      // Mediana "baja": una palabra con la caja inflada por la sombra no debe distorsionar la línea.
+      const hs = line.items.map((i) => i.h).sort((a, b) => a - b);
+      const lineMedH = hs[Math.floor((hs.length - 1) / 2)];
       const sizeRatio = Math.max(item.h, lineMedH) / Math.max(1, Math.min(item.h, lineMedH));
-      if (sizeRatio > 2.2) continue; // texto de tamaño muy distinto = otra línea (ej. "119" vs "IN THE LAST…")
-      const tol = Math.max(4, lineMedH * 0.5);
-      if (diff <= tol && diff < bestDiff) {
+      // Una cifra gigante ("119") no se une a texto de otro tamaño, ni al revés.
+      const digitsOnly = (str: string) => !/\p{L}/u.test(str);
+      const numberVsText = digitsOnly(item.str) || line.items.every((i) => digitsOnly(i.str));
+      const maxRatio = numberVsText ? 1.4 : 2.2;
+      if (frac >= 0.5 && sizeRatio <= maxRatio && frac > bestOverlap) {
         best = line;
-        bestDiff = diff;
+        bestOverlap = frac;
       }
     }
     if (best) {
@@ -173,11 +182,11 @@ function groupWordLines(words: OcrWord[], relaxed = false): WordLine[] {
       const prev = paragraphs[i];
       const gap = line.y0 - prev.y1;
       const sameColumn = Math.abs(line.x - prev.x) < Math.max(24, (prev.x1 - prev.x) * 0.15);
+      if (!(gap >= -4 && gap <= prev.h * (relaxed ? 1.0 : 0.75) && sameColumn)) continue;
+      // Es el párrafo contiguo; si el tamaño de letra es muy distinto, NO se une (ni se salta al de más arriba).
       const sizeOk = Math.max(prev.h, line.h) / Math.max(1, Math.min(prev.h, line.h)) <= 1.5;
-      if (gap >= -4 && gap <= prev.h * (relaxed ? 1.0 : 0.75) && sameColumn && sizeOk) {
-        target = prev;
-        break;
-      }
+      if (sizeOk) target = prev;
+      break;
     }
     if (target) {
       target.items.push(...line.items);
@@ -359,13 +368,14 @@ function drawFlow(
   maxHeight: number,
   baseSize: number,
   bg: Color,
-  font: FontMaker
-): void {
+  font: FontMaker,
+  dry = false
+): number {
   const tokens: Array<{ t: string; color: Color }> = [];
   for (const run of runs) {
     for (const t of run.text.split(/\s+/).filter(Boolean)) tokens.push({ t, color: run.color });
   }
-  if (!tokens.length) return;
+  if (!tokens.length) return 0;
 
   interface Placed { t: string; color: Color; w: number }
   const layout = (size: number): { rows: Placed[][]; space: number } => {
@@ -413,6 +423,7 @@ function drawFlow(
     }
   }
 
+  if (dry) return bestSize;
   ctx.font = font(bestSize);
   ctx.textBaseline = 'alphabetic';
   const lineHeight = bestSize * 1.1;
@@ -425,6 +436,7 @@ function drawFlow(
       cx += p.w + best.space;
     }
   });
+  return bestSize;
 }
 
 /* ------------------------------------------------------------------ */
@@ -462,7 +474,8 @@ function brightTextMask(source: HTMLCanvasElement): HTMLCanvasElement {
     const r = d[i], g = d[i + 1], b = d[i + 2];
     const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     const yellow = r > 190 && g > 140 && b < 110;
-    const v = lum > 175 || yellow ? 0 : 255;
+    const colorful = Math.max(r, g, b) > 170 && Math.max(r, g, b) - Math.min(r, g, b) > 110; // rojo, naranja, verde...
+    const v = lum > 175 || yellow || colorful ? 0 : 255;
     d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255;
   }
   c.putImageData(img, 0, 0);
@@ -554,6 +567,11 @@ function overlapsMostly(a: OcrWord, b: OcrWord): boolean {
 /* Principal                                                           */
 /* ------------------------------------------------------------------ */
 
+const MONTHS_ES: Record<string, string> = {
+  enero: 'ene', febrero: 'feb', marzo: 'mar', abril: 'abr', mayo: 'may', junio: 'jun',
+  julio: 'jul', agosto: 'ago', septiembre: 'sep', setiembre: 'sep', octubre: 'oct', noviembre: 'nov', diciembre: 'dic',
+};
+
 const FUNCTION_WORDS = new Set(['the', 'of', 'in', 'on', 'at', 'to', 'for', 'and', 'or', 'a', 'an', 'is', 'are', 'was', 'by', 'with', 'from', 'off', 'last', 'your', 'my', 'our', 'this', 'that']);
 
 /** Etiqueta corta de nombre propio ("Beverly Hills", "Long Beach", "LAX"): no se debe traducir. */
@@ -619,6 +637,7 @@ export async function translateImageToCanvas(
   const ocrText = normal.lines.length ? normal.lines.map((l) => l.str).join('\n') : normal.text;
   const translated: string[] = [];
   const doneBoxes: Rect[] = [];
+  const bigAnchors: Array<{ x: number; y0: number; y1: number; med: number }> = [];
 
   /** Agrupa en párrafos, traduce cada párrafo completo, borra el original y dibuja la traducción. */
   const processWords = async (wordList: OcrWord[], relaxed = false, accept?: (text: string) => boolean): Promise<void> => {
@@ -635,7 +654,7 @@ export async function translateImageToCanvas(
 
     interface Job {
       boxX: number; boxY: number; boxW: number; boxH: number;
-      textTop: number; textMaxH: number; base: number; font: FontMaker;
+      textTop: number; textMaxH: number; textMaxH1: number; singleLine: boolean; base: number; font: FontMaker;
       textX: number; textW: number; runs: Run[];
     }
     const jobs: Job[] = [];
@@ -644,6 +663,19 @@ export async function translateImageToCanvas(
     const textOf = (p: WordLine) => p.items.map((word) => word.str).join(' ').replace(/\s+/g, ' ').trim();
     const labelParagraphs = new Set(paragraphs.filter((p) => isProperNameLabel(textOf(p))));
     const mapMode = !relaxed && labelParagraphs.size >= 5;
+    if (mapMode) {
+      // En un mapa, también se dejan etiquetas cortas con una letra mal leída ("South gate").
+      for (const p of paragraphs) {
+        const t = textOf(p);
+        const toks = t.split(/\s+/).filter(Boolean);
+        const clean = toks.map((x) => x.replace(/[^\p{L}\p{N}'’-]/gu, '')).filter(Boolean);
+        const allCapsLong = clean.some((x) => /^\p{Lu}{5,}$/u.test(x));
+        if (
+          toks.length >= 1 && toks.length <= 4 && clean.length > 0 && !allCapsLong &&
+          !clean.some((x) => FUNCTION_WORDS.has(x.toLowerCase()) || /\d/.test(x)) && /^\p{Lu}/u.test(clean[0])
+        ) labelParagraphs.add(p);
+      }
+    }
     // eslint-disable-next-line no-console
     console.debug(`[traductor] párrafos (${relaxed ? 'etapa 2' : 'etapa 1'}):`, paragraphs.map(textOf));
 
@@ -677,6 +709,14 @@ export async function translateImageToCanvas(
           // Se normaliza (la "ñ" puede venir descompuesta) y se quitan caracteres invisibles.
           let out = segment.out.normalize('NFC').replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\u00a0/g, ' ');
           if (/\brigged\b/i.test(segment.text)) out = out.replace(/\b(?:amparad|amaparad)([oa])s?\b/gi, 'amañad$1');
+          // Fechas y horas: "28 de noviembre" -> "28 nov", "a.m." -> "AM", "(hora del Pacífico)" -> "PT".
+          if (/\d{1,2}:\d{2}/.test(segment.text)) {
+            out = out
+              .replace(/\(?\s*hora del pac[ií]fico\s*\)?/gi, 'PT')
+              .replace(/\b(\d{1,2})\s+de\s+([a-záéíóú]+)\b/gi, (m, d: string, mo: string) => (MONTHS_ES[mo.toLowerCase()] ? `${d} ${MONTHS_ES[mo.toLowerCase()]}` : m))
+              .replace(/\b([ap])\.\s?m\.?/gi, (m, x: string) => `${x.toUpperCase()}M`)
+              .replace(/\ba las\s+/gi, '');
+          }
           // "la liga ... amañado" -> "amañada"
           out = out.replace(/(\bliga\b[^.!?]{0,25}?)amañado/gi, '$1amañada');
           // "es ¡amañada" / "es amañado" -> "está amañada"
@@ -699,7 +739,16 @@ export async function translateImageToCanvas(
       // El texto en español puede usar un poco más de ancho, pero siempre dentro del marco de la imagen.
       const marginRight = Math.min(p.x, 24);
       const paraW = Math.max(24, p.x1 - p.x);
-      const availW = Math.max(paraW, canvas.width - p.x - marginRight);
+      let availW = Math.max(paraW, canvas.width - p.x - marginRight);
+      const rightNeighbor = paragraphs
+        .filter(
+          (o) =>
+            o !== p &&
+            o.x >= p.x1 - 4 &&
+            Math.min(o.y1, p.y1) - Math.max(o.y0, p.y0) > 0.4 * Math.min(o.y1 - o.y0, paraH)
+        )
+        .sort((a, b) => a.x - b.x)[0];
+      if (rightNeighbor) availW = Math.max(paraW, Math.min(availW, rightNeighbor.x - p.x - 10));
       const runs: Run[] = segments.map((segment) => {
         const out = segment.out || segment.text;
         translated.push(out);
@@ -714,6 +763,8 @@ export async function translateImageToCanvas(
         boxX, boxY, boxW, boxH,
         textTop: p.y0,
         textMaxH: Math.min(paraH + p.maxH, canvas.height - p.y0 - 2),
+        textMaxH1: Math.min(paraH * 1.12, canvas.height - p.y0 - 2),
+        singleLine: paraH <= p.h * 1.6,
         base: Math.max(9, p.h * 1.2),
         font: headline ? FONT_HEADLINE : (s) => FONT_NORMAL(s, p.h >= 24),
         textX: p.x,
@@ -726,7 +777,14 @@ export async function translateImageToCanvas(
     const backgrounds = jobs.map((job) => eraseBox(ctx, job.boxX, job.boxY, job.boxW, job.boxH));
     jobs.forEach((job, index) => {
       doneBoxes.push({ x: job.boxX, y: job.boxY, w: job.boxW, h: job.boxH });
-      drawFlow(ctx, job.runs, job.textX, job.textTop, job.textW, job.textMaxH, job.base, backgrounds[index], job.font);
+      if (!relaxed && job.base / 1.2 >= 26) bigAnchors.push({ x: job.textX, y0: job.textTop, y1: job.textTop + job.textMaxH1 / 1.12, med: job.base / 1.2 });
+      // Si el original era de una sola línea, se prefiere una línea (se achica la letra hasta ~70%).
+      let maxH = job.textMaxH;
+      if (job.singleLine) {
+        const oneLine = drawFlow(ctx, job.runs, job.textX, job.textTop, job.textW, job.textMaxH1, job.base, backgrounds[index], job.font, true);
+        if (oneLine >= job.base * 0.7) maxH = job.textMaxH1;
+      }
+      drawFlow(ctx, job.runs, job.textX, job.textTop, job.textW, maxH, job.base, backgrounds[index], job.font);
     });
   };
 
@@ -748,32 +806,44 @@ export async function translateImageToCanvas(
   console.debug('[traductor] palabras candidatas (etapa 2):', pool.map((wd) => wd.str).join(' '));
   // Líneas vecinas: si se encontró una línea de título, se busca otra justo arriba o abajo
   // (la otra mitad del título suele escaparse del OCR general).
-  const anchors = groupWordLines(pool, true)
-    .map((a) => ({ a, med: medianOf(a.items.map((wd) => wd.h)) }))
-    .filter(({ a, med }) => med >= 26 && a.y1 - a.y0 <= med * 6 && looksLikeText(a.items.map((wd) => wd.str).join(' ')));
-  for (const { a, med } of anchors) {
-    const reach = Math.min(160, Math.round(med * 2.2));
-    const gapPx = Math.round(med * 0.1);
-    const x0 = Math.max(0, Math.round(a.x - med));
+  const queue: Array<{ x: number; y0: number; y1: number; med: number }> = [...bigAnchors];
+  for (const pa of groupWordLines(pool, true)) {
+    const med = medianOf(pa.items.map((wd) => wd.h));
+    if (med >= 26 && pa.y1 - pa.y0 <= med * 6 && looksLikeText(pa.items.map((wd) => wd.str).join(' '))) {
+      queue.push({ x: pa.x, y0: pa.y0, y1: pa.y1, med });
+    }
+  }
+  let hops = 0;
+  while (queue.length && hops < 8) {
+    hops += 1;
+    const a = queue.shift()!;
+    const reach = Math.min(160, Math.round(a.med * 2.2));
+    const gapPx = Math.round(a.med * 0.1);
+    const x0 = Math.max(0, Math.round(a.x - a.med));
     for (const dir of ['above', 'below'] as const) {
       const y0 = dir === 'above' ? Math.max(0, Math.round(a.y0) - reach) : Math.min(canvas.height, Math.round(a.y1) + gapPx);
       const y1 = dir === 'above' ? Math.max(0, Math.round(a.y0) - gapPx) : Math.min(canvas.height, Math.round(a.y1) + reach);
       if (y1 - y0 < 12 || canvas.width - x0 < 20) continue;
       // eslint-disable-next-line no-await-in-loop
-      const found = (await ocrRegion(canvas, { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 }, med)).filter(
+      const found = (await ocrRegion(canvas, { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 }, a.med)).filter(
         (wd) => wd.h <= canvas.height * 0.12 && wd.w <= canvas.width * 0.9
       );
       for (const g of groupWordLines(found, true)) {
         const gMed = medianOf(g.items.map((wd) => wd.h));
         const text = g.items.map((wd) => wd.str).join(' ');
-        if (!looksLikeText(text) || gMed < med * 0.7 || gMed > med * 1.4 || g.y1 - g.y0 > gMed * 2) continue;
+        const okText = looksLikeText(text) || /^\p{Lu}{6,}[!.?]?$/u.test(text.trim());
+        if (!okText || isProperNameLabel(text) || gMed < a.med * 0.5 || gMed > a.med * 2.3 || g.y1 - g.y0 > gMed * 2) continue;
         // eslint-disable-next-line no-console
         console.debug(`[traductor] línea vecina (${dir}):`, text);
+        let added = false;
         for (const wd of g.items) {
           if (pool.some((o) => overlapsMostly(o, wd))) continue;
           if (coveredFraction({ x: wd.x, y: wd.y0, w: wd.w, h: wd.h }, doneBoxes) > 0.3) continue;
           pool.push({ ...wd, confidence: 100 });
+          added = true;
         }
+        // La línea nueva sirve de ancla para buscar la siguiente (ej. "OFF THE…" -> "EARTHQUAKES").
+        if (added) queue.push({ x: g.x, y0: g.y0, y1: g.y1, med: gMed });
       }
     }
   }

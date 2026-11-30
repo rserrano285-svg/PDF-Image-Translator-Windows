@@ -2,6 +2,14 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Agrupación por solapamiento vertical (2026-11-30)
+
+- Las palabras se agrupan por **solapamiento vertical** en vez de por altura: aguanta las cajas irregulares que produce la sombra del título.
+- Una cifra gigante como «119» nunca se une a texto de otro tamaño.
+- Al formar párrafos, una línea contigua de tamaño muy distinto ya no salta a la de más arriba.
+- Los números sueltos («19») se aceptan con menos confianza del OCR.
+- Registro `[traductor] párrafos (etapa 1)` en consola.
+
 ## Corrección — Agrupar líneas por tamaño similar (2026-11-30)
 
 - Una palabra solo se une a una línea si su tamaño es parecido: una cifra grande («119») ya no mezcla líneas de texto más pequeño.
