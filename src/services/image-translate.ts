@@ -1,5 +1,5 @@
 import { ocrImage, type OcrLine, type OcrWord } from './ocr';
-import { translateText, type Lang } from './translate';
+import { detectLanguage, translateText, type Lang } from './translate';
 
 function loadImage(blob: Blob): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -93,10 +93,11 @@ function modeColor(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
 }
 
 /** Filtra ruido del OCR, agrupa en líneas y luego en párrafos completos. */
-function groupWordLines(words: OcrWord[]): WordLine[] {
+function groupWordLines(words: OcrWord[], relaxed = false): WordLine[] {
   const items = words
     .filter((word) => {
       const letters = (word.str.match(/\p{L}/gu) ?? []).length;
+      if (relaxed) return word.h >= 10 && letters >= 1;
       return (word.confidence ?? 100) >= 65 && word.h >= 10 && letters >= 2;
     })
     .sort((a, b) => a.y0 - b.y0 || a.x - b.x);
@@ -154,7 +155,8 @@ function groupWordLines(words: OcrWord[]): WordLine[] {
 /** Divide una línea en tramos de igual color (etiqueta roja + texto blanco). */
 function colorSegments(line: WordLine, ctx: CanvasRenderingContext2D): ColorSegment[] {
   const segments: ColorSegment[] = [];
-  const words = [...line.items].sort((a, b) => a.y0 - b.y0 || a.x - b.x);
+  // Se respeta el orden de lectura (línea por línea, de izquierda a derecha).
+  const words = line.items;
   for (const word of words) {
     const x = Math.max(0, word.x - 1);
     const y = Math.max(0, word.y0 - 1);
@@ -299,83 +301,91 @@ function eraseBox(ctx: CanvasRenderingContext2D, bx: number, by: number, bw: num
   return solid;
 }
 
-/** Búsqueda binaria del tamaño de fuente: el párrafo cabe en ancho y alto. */
-function drawFitted(
+interface Run {
+  text: string;
+  color: Color;
+}
+
+/**
+ * Dibuja el párrafo traducido palabra por palabra, conservando el color de cada tramo
+ * (por ejemplo "FORMER" en amarillo y el resto en blanco) y ajustando el tamaño de fuente
+ * con búsqueda binaria para que quepa en el ancho y alto disponibles.
+ */
+function drawFlow(
   ctx: CanvasRenderingContext2D,
-  text: string,
+  runs: Run[],
   x: number,
   top: number,
   maxWidth: number,
   maxHeight: number,
   baseSize: number,
-  color: Color,
+  bg: Color,
   font: FontMaker
 ): void {
-  const words = text.split(/\s+/).filter(Boolean);
-  const wrap = (size: number): string[] => {
+  const tokens: Array<{ t: string; color: Color }> = [];
+  for (const run of runs) {
+    for (const t of run.text.split(/\s+/).filter(Boolean)) tokens.push({ t, color: run.color });
+  }
+  if (!tokens.length) return;
+
+  interface Placed { t: string; color: Color; w: number }
+  const layout = (size: number): { rows: Placed[][]; space: number } => {
     ctx.font = font(size);
-    const out: string[] = [];
-    let current = '';
-    for (const word of words) {
-      const candidate = current ? current + ' ' + word : word;
-      if (current && ctx.measureText(candidate).width > maxWidth) {
-        out.push(current);
-        current = word;
-      } else current = candidate;
+    const space = ctx.measureText(' ').width;
+    const rows: Placed[][] = [];
+    let current: Placed[] = [];
+    let currentW = 0;
+    for (const tok of tokens) {
+      const w = ctx.measureText(tok.t).width;
+      const add = current.length ? space + w : w;
+      if (current.length && currentW + add > maxWidth) {
+        rows.push(current);
+        current = [{ ...tok, w }];
+        currentW = w;
+      } else {
+        current.push({ ...tok, w });
+        currentW += add;
+      }
     }
-    if (current) out.push(current);
-    return out;
+    if (current.length) rows.push(current);
+    return { rows, space };
   };
-  const fits = (size: number, rows: string[]) =>
-    rows.every((row) => ctx.measureText(row).width <= maxWidth) && rows.length * size * 1.1 <= maxHeight;
+  const rowWidth = (row: Placed[], space: number) => row.reduce((acc, p) => acc + p.w, 0) + space * Math.max(0, row.length - 1);
+  const fits = (size: number, l: { rows: Placed[][]; space: number }) =>
+    l.rows.every((row) => rowWidth(row, l.space) <= maxWidth) && l.rows.length * size * 1.1 <= maxHeight;
 
   let lo = 6;
   let hi = Math.max(6, Math.min(baseSize, 220));
   let bestSize = 6;
-  let bestRows = wrap(6);
-  if (fits(hi, wrap(hi))) {
+  let best = layout(6);
+  const atHi = layout(hi);
+  if (fits(hi, atHi)) {
     bestSize = hi;
-    bestRows = wrap(hi);
+    best = atHi;
   } else {
     for (let i = 0; i < 16; i += 1) {
       const mid = (lo + hi) / 2;
-      const rows = wrap(mid);
-      if (fits(mid, rows)) {
+      const l = layout(mid);
+      if (fits(mid, l)) {
         bestSize = mid;
-        bestRows = rows;
+        best = l;
         lo = mid;
       } else hi = mid;
     }
   }
-  const size = bestSize;
-  let rows = bestRows;
-  ctx.font = font(size);
-  // Si una sola palabra larga no cabe, se recorta con puntos suspensivos.
-  rows = rows.map((row) => {
-    if (ctx.measureText(row).width <= maxWidth) return row;
-    let cut = row;
-    while (cut.length > 1 && ctx.measureText(`${cut}…`).width > maxWidth) cut = cut.slice(0, -1);
-    return `${cut}…`;
-  });
-  ctx.fillStyle = toHex(color);
-  ctx.textBaseline = 'alphabetic';
-  const lineHeight = size * 1.1;
-  rows.forEach((row, index) => {
-    ctx.fillText(row, x, Math.min(ctx.canvas.height - 2, top + size * 0.92 + index * lineHeight));
-  });
-}
 
-/** Respaldo cuando el OCR no entrega palabras: una caja por línea. */
-function replaceLine(ctx: CanvasRenderingContext2D, line: OcrLine, text: string): void {
-  const x = Math.max(0, line.x - 2);
-  const y = Math.max(0, line.y - 2);
-  const w = Math.min(line.w + 4, ctx.canvas.width - x);
-  const h = Math.min(line.h + 4, ctx.canvas.height - y);
-  if (w <= 0 || h <= 0) return;
-  const ink = modeColor(ctx, line.x, line.y, line.w, line.h);
-  const bg = eraseBox(ctx, x, y, w, h);
-  const color = pickInk(ink ?? { r: 0, g: 0, b: 0 }, bg);
-  drawFitted(ctx, text, line.x, line.y, Math.max(1, line.w), h * 1.15, Math.max(9, line.h * 0.9), color, (s) => FONT_NORMAL(s, true));
+  ctx.font = font(bestSize);
+  ctx.textBaseline = 'alphabetic';
+  const lineHeight = bestSize * 1.1;
+  best.rows.forEach((row, index) => {
+    const y = Math.min(ctx.canvas.height - 2, top + bestSize * 0.92 + index * lineHeight);
+    let cx = x;
+    for (const p of row) {
+      ctx.fillStyle = toHex(pickInk(p.color, bg));
+      ctx.fillText(p.t, cx, y);
+      cx += p.w + best.space;
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -444,6 +454,33 @@ function overlapsMostly(a: OcrWord, b: OcrWord): boolean {
 /* Principal                                                           */
 /* ------------------------------------------------------------------ */
 
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function coveredFraction(rect: Rect, boxes: Rect[]): number {
+  const area = Math.max(1, rect.w * rect.h);
+  let covered = 0;
+  for (const b of boxes) {
+    const ix = Math.max(0, Math.min(rect.x + rect.w, b.x + b.w) - Math.max(rect.x, b.x));
+    const iy = Math.max(0, Math.min(rect.y + rect.h, b.y + b.h) - Math.max(rect.y, b.y));
+    covered += ix * iy;
+  }
+  return Math.min(1, covered / area);
+}
+
+/** ¿Parece una frase real? Descarta pintura facial, marcas de agua y símbolos sueltos. */
+function looksLikeText(str: string): boolean {
+  const tokens = str.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return false;
+  const alpha = tokens.filter((t) => (t.match(/\p{L}/gu) ?? []).length >= 2 && /^[\p{L}\p{N}'’.,!?¿¡:;"“”()-]+$/u.test(t));
+  if (alpha.length >= 3 && alpha.length / tokens.length >= 0.7) return true;
+  return detectLanguage(str) !== null && alpha.length >= 2;
+}
+
 export async function translateImageToCanvas(
   blob: Blob,
   to: Lang = 'es'
@@ -465,23 +502,25 @@ export async function translateImageToCanvas(
   }
   const ocrText = normal.lines.length ? normal.lines.map((l) => l.str).join('\n') : normal.text;
   const translated: string[] = [];
+  const doneBoxes: Rect[] = [];
 
-  if (words.length > 0) {
-    const paragraphs = groupWordLines(words);
+  /** Agrupa en párrafos, traduce cada párrafo completo, borra el original y dibuja la traducción. */
+  const processWords = async (wordList: OcrWord[], relaxed = false): Promise<void> => {
+    const paragraphs = groupWordLines(wordList, relaxed);
 
     // Espacio libre debajo de cada párrafo (el español suele ser más largo).
     for (const p of paragraphs) {
       const below = paragraphs
         .filter((o) => o !== p && o.y0 >= p.y1 - 2 && Math.min(o.x1, p.x1) - Math.max(o.x, p.x) > 0)
         .sort((a, b) => a.y0 - b.y0)[0];
-      const free = below ? below.y0 - p.y1 - 2 : canvas.height - p.y1;
-      p.maxH = Math.max(0, Math.min(p.h * 1.2, free));
+      const free = below ? below.y0 - p.y1 - 4 : canvas.height - p.y1 - 4;
+      p.maxH = Math.max(0, Math.min((p.y1 - p.y0) * 0.6, free));
     }
 
     interface Job {
       boxX: number; boxY: number; boxW: number; boxH: number;
       textTop: number; textMaxH: number; base: number; font: FontMaker;
-      draws: Array<{ text: string; x: number; width: number; ink: Color }>;
+      textX: number; textW: number; runs: Run[];
     }
     const jobs: Job[] = [];
 
@@ -496,56 +535,72 @@ export async function translateImageToCanvas(
 
       const upper = isMostlyUpper(full);
       const paraH = p.y1 - p.y0;
-      const pad = 3;
+      const pad = Math.max(3, Math.round(p.h * 0.12));
       const boxX = Math.max(0, p.x - pad);
       const boxY = Math.max(0, p.y0 - pad);
       const boxW = Math.min(p.x1 - p.x + pad * 2, canvas.width - boxX);
       const boxH = Math.min(paraH + pad * 2, canvas.height - boxY);
 
+      // El texto en español puede usar un poco más de ancho, pero siempre dentro del marco de la imagen.
+      const marginRight = Math.min(p.x, 24);
       const paraW = Math.max(24, p.x1 - p.x);
-      const weights = segments.map((segment) => Math.max(12, segment.x1 - segment.x0));
-      const sumW = Math.max(1, weights.reduce((a, b) => a + b, 0));
-      const draws: Job['draws'] = [];
-      let cursor = p.x;
-      segments.forEach((segment, index) => {
-        const segW = Math.max(weights[index], (paraW * weights[index]) / sumW);
+      const availW = Math.max(paraW, canvas.width - p.x - marginRight);
+      const runs: Run[] = segments.map((segment) => {
         const out = segment.out || segment.text;
-        draws.push({ text: upper ? out.toUpperCase() : out, x: cursor, width: segW, ink: segment.color });
-        cursor += segW + 2;
         translated.push(out);
+        return { text: upper ? out.toUpperCase() : out, color: segment.color };
       });
 
       const headline = upper && p.h >= 26;
       jobs.push({
         boxX, boxY, boxW, boxH,
         textTop: p.y0,
-        textMaxH: paraH + p.maxH,
-        base: Math.max(9, p.h * 0.9),
+        textMaxH: Math.min(paraH + p.maxH, canvas.height - p.y0 - 2),
+        base: Math.max(9, p.h * 1.05),
         font: headline ? FONT_HEADLINE : (s) => FONT_NORMAL(s, p.h >= 24),
-        draws,
+        textX: p.x,
+        textW: availW,
+        runs,
       });
     }
 
     // 1) Borrar todos los originales. 2) Dibujar todas las traducciones.
     const backgrounds = jobs.map((job) => eraseBox(ctx, job.boxX, job.boxY, job.boxW, job.boxH));
     jobs.forEach((job, index) => {
-      for (const draw of job.draws) {
-        drawFitted(ctx, draw.text, draw.x, job.textTop, draw.width, job.textMaxH, job.base, pickInk(draw.ink, backgrounds[index]), job.font);
-      }
+      doneBoxes.push({ x: job.boxX, y: job.boxY, w: job.boxW, h: job.boxH });
+      drawFlow(ctx, job.runs, job.textX, job.textTop, job.textW, job.textMaxH, job.base, backgrounds[index], job.font);
     });
-  }
+  };
 
-  // Respaldo SOLO si no se pudo traducir nada por palabras (antes se repetía siempre
-  // y dibujaba una segunda capa encima de la primera).
-  if (!translated.length && normal.lines.length > 0) {
-    for (const line of normal.lines) {
-      if (!line.str || (line.str.match(/\p{L}/gu) ?? []).length < 3) continue;
-      // eslint-disable-next-line no-await-in-loop
-      const text = await translateText(line.str, to);
-      if (!text.trim() || text.trim() === line.str.trim()) continue;
-      replaceLine(ctx, line, text);
-      translated.push(text);
+  // Etapa 1: palabras seguras del OCR.
+  if (words.length > 0) await processWords(words);
+
+  // Etapa 2: líneas que la etapa 1 no cubrió (por ejemplo, títulos con letra estilizada sobre la
+  // foto, donde el OCR tiene poca confianza por palabra). Se aceptan solo si parecen frases reales.
+  const candidateLines: OcrLine[] = [];
+  for (const line of [...normal.lines, ...inverted.lines]) {
+    if (line.h < 10 || !looksLikeText(line.str)) continue;
+    if (coveredFraction(line as Rect & { str: string }, doneBoxes) > 0.3) continue;
+    if (coveredFraction(line as Rect & { str: string }, candidateLines as Array<Rect & { str: string }>) > 0.5) continue;
+    candidateLines.push(line);
+  }
+  if (candidateLines.length > 0) {
+    const stage2: OcrWord[] = [];
+    for (const line of candidateLines) {
+      const inside = [...words].filter((wd) => {
+        const cx = wd.x + wd.w / 2;
+        const cy = (wd.y0 + wd.y1) / 2;
+        return cx >= line.x - 2 && cx <= line.x + line.w + 2 && cy >= line.y - 2 && cy <= line.y + line.h + 2;
+      });
+      const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
+      const wordLetters = inside.reduce((acc, wd) => acc + letters(wd.str), 0);
+      if (inside.length >= 2 && wordLetters >= letters(line.str) * 0.7) {
+        stage2.push(...inside.map((wd) => ({ ...wd, confidence: 100 })));
+      } else {
+        stage2.push({ str: line.str, x: line.x, y0: line.y, y1: line.y + line.h, w: line.w, h: line.h, confidence: 100 });
+      }
     }
+    await processWords(stage2, true);
   }
 
   if (!translated.length) {

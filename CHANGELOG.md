@@ -2,6 +2,13 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Mejora — Colores por palabra al traducir (2026-11-29)
+
+- La traducción se dibuja **palabra por palabra**, conservando el color del tramo original de cada una.
+- El texto fluye entre renglones, así que el color se mantiene aunque se parta en varias líneas.
+- Los titulares en mayúsculas separan los tramos de colores (p. ej. «FORMER» en amarillo y el resto en blanco).
+- Si la tinta no contrasta con el fondo ya borrado se usa blanco o negro para que se lea.
+
 ## Corrección — Reescritura de image-translate (2026-11-29)
 
 - Se elimina la segunda pasada que dibujaba encima de la traducción; el respaldo por líneas solo corre si el OCR por palabras no encontró nada.
