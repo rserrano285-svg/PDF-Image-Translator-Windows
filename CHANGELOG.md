@@ -2,6 +2,12 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Mejora — Letras más grandes (2026-11-29)
+
+- El tamaño inicial de partida sube de `h × 1.05` a `h × 1.2`.
+- Cada párrafo puede crecer hacia abajo hasta un 90 % de su alto original (antes 60 %), sin tocar el párrafo siguiente.
+- Se mantiene el título con colores por tramo y la traducción por palabras.
+
 ## Mejora — Colores por palabra al traducir (2026-11-29)
 
 - La traducción se dibuja **palabra por palabra**, conservando el color del tramo original de cada una.

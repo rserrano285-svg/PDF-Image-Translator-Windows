@@ -409,6 +409,27 @@ function invertedCopy(source: HTMLCanvasElement): HTMLCanvasElement {
   return copy;
 }
 
+/** Aísla el texto claro (blanco o amarillo) sobre fondos oscuros: lo deja negro sobre blanco para el OCR. */
+function brightTextMask(source: HTMLCanvasElement): HTMLCanvasElement {
+  const copy = document.createElement('canvas');
+  copy.width = source.width;
+  copy.height = source.height;
+  const c = copy.getContext('2d');
+  if (!c) return source;
+  c.drawImage(source, 0, 0);
+  const img = c.getImageData(0, 0, copy.width, copy.height);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const yellow = r > 190 && g > 140 && b < 110;
+    const v = lum > 175 || yellow ? 0 : 255;
+    d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255;
+  }
+  c.putImageData(img, 0, 0);
+  return copy;
+}
+
 interface ScaledOcr {
   text: string;
   lines: OcrLine[];
@@ -416,7 +437,7 @@ interface ScaledOcr {
 }
 
 /** OCR con la imagen ampliada (hasta 1600 px de ancho) y coordenadas devueltas a la escala original. */
-async function ocrAtScale(canvas: HTMLCanvasElement, invert: boolean): Promise<ScaledOcr> {
+async function ocrAtScale(canvas: HTMLCanvasElement, mode: 'normal' | 'invert' | 'bright'): Promise<ScaledOcr> {
   const scale = canvas.width >= 1600 ? 1 : Math.min(3, 1600 / Math.max(1, canvas.width));
   const work = document.createElement('canvas');
   work.width = Math.max(1, Math.round(canvas.width * scale));
@@ -425,7 +446,7 @@ async function ocrAtScale(canvas: HTMLCanvasElement, invert: boolean): Promise<S
   if (!wctx) throw new Error('Canvas no disponible');
   wctx.imageSmoothingQuality = 'high';
   wctx.drawImage(canvas, 0, 0, work.width, work.height);
-  const result = await ocrImage(invert ? invertedCopy(work) : work);
+  const result = await ocrImage(mode === 'invert' ? invertedCopy(work) : mode === 'bright' ? brightTextMask(work) : work);
   const k = 1 / scale;
   return {
     text: result.text,
@@ -494,8 +515,11 @@ export async function translateImageToCanvas(
   ctx.drawImage(img, 0, 0);
 
   // Pasada normal + pasada invertida (ayuda con texto blanco sobre fondo oscuro/foto).
-  const normal = await ocrAtScale(canvas, false);
-  const inverted = await ocrAtScale(canvas, true);
+  const normal = await ocrAtScale(canvas, 'normal');
+  const inverted = await ocrAtScale(canvas, 'invert');
+  // Tercera pasada: solo el texto claro (títulos blancos/amarillos sobre fotos oscuras).
+  const bright = await ocrAtScale(canvas, 'bright');
+  const brightWords: OcrWord[] = bright.words;
   const words: OcrWord[] = [...normal.words];
   for (const candidate of inverted.words) {
     if (!words.some((existing) => overlapsMostly(existing, candidate))) words.push(candidate);
@@ -514,7 +538,7 @@ export async function translateImageToCanvas(
         .filter((o) => o !== p && o.y0 >= p.y1 - 2 && Math.min(o.x1, p.x1) - Math.max(o.x, p.x) > 0)
         .sort((a, b) => a.y0 - b.y0)[0];
       const free = below ? below.y0 - p.y1 - 4 : canvas.height - p.y1 - 4;
-      p.maxH = Math.max(0, Math.min((p.y1 - p.y0) * 0.6, free));
+      p.maxH = Math.max(0, Math.min((p.y1 - p.y0) * 0.9, free));
     }
 
     interface Job {
@@ -556,7 +580,7 @@ export async function translateImageToCanvas(
         boxX, boxY, boxW, boxH,
         textTop: p.y0,
         textMaxH: Math.min(paraH + p.maxH, canvas.height - p.y0 - 2),
-        base: Math.max(9, p.h * 1.05),
+        base: Math.max(9, p.h * 1.2),
         font: headline ? FONT_HEADLINE : (s) => FONT_NORMAL(s, p.h >= 24),
         textX: p.x,
         textW: availW,
@@ -578,20 +602,24 @@ export async function translateImageToCanvas(
   // Etapa 2: líneas que la etapa 1 no cubrió (por ejemplo, títulos con letra estilizada sobre la
   // foto, donde el OCR tiene poca confianza por palabra). Se aceptan solo si parecen frases reales.
   const candidateLines: OcrLine[] = [];
-  for (const line of [...normal.lines, ...inverted.lines]) {
+  for (const line of [...normal.lines, ...inverted.lines, ...bright.lines]) {
     if (line.h < 10 || !looksLikeText(line.str)) continue;
     if (coveredFraction(line as Rect & { str: string }, doneBoxes) > 0.3) continue;
     if (coveredFraction(line as Rect & { str: string }, candidateLines as Array<Rect & { str: string }>) > 0.5) continue;
     candidateLines.push(line);
   }
+  // eslint-disable-next-line no-console
+  console.debug('[traductor] líneas candidatas (etapa 2):', candidateLines.map((l) => l.str));
   if (candidateLines.length > 0) {
     const stage2: OcrWord[] = [];
     for (const line of candidateLines) {
-      const inside = [...words].filter((wd) => {
+      const insideAll = [...words, ...brightWords].filter((wd) => {
         const cx = wd.x + wd.w / 2;
         const cy = (wd.y0 + wd.y1) / 2;
         return cx >= line.x - 2 && cx <= line.x + line.w + 2 && cy >= line.y - 2 && cy <= line.y + line.h + 2;
       });
+      const inside: OcrWord[] = [];
+      for (const wd of insideAll) if (!inside.some((o) => overlapsMostly(o, wd))) inside.push(wd);
       const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
       const wordLetters = inside.reduce((acc, wd) => acc + letters(wd.str), 0);
       if (inside.length >= 2 && wordLetters >= letters(line.str) * 0.7) {
