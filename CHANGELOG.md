@@ -2,6 +2,13 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Agrupar líneas por tamaño similar (2026-11-30)
+
+- Una palabra solo se une a una línea si su tamaño es parecido: una cifra grande («119») ya no mezcla líneas de texto más pequeño.
+- Los huecos se miden con la altura típica de las palabras, no con la mayor.
+- Líneas de tamaños muy distintos ya no se unen en el mismo párrafo: cada una conserva su tamaño y color.
+- Registro `[traductor] párrafos` en consola.
+
 ## Corrección — Concordancia en frase partida (2026-11-29)
 
 - Las correcciones de español se aplican a la **frase completa** (uniendo los segmentos de color) y luego se redistribuyen entre ellos. Antes cada segmento veía solo una parte y «LA LIGA ES» + «¡AMAÑADO!» no se corregía.

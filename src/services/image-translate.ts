@@ -97,8 +97,9 @@ function groupWordLines(words: OcrWord[], relaxed = false): WordLine[] {
   const items = words
     .filter((word) => {
       const letters = (word.str.match(/\p{L}/gu) ?? []).length;
-      if (relaxed) return word.h >= 10 && letters >= 1;
-      return (word.confidence ?? 100) >= 65 && word.h >= 10 && letters >= 2;
+      const hasDigit = /\d/.test(word.str);
+      if (relaxed) return word.h >= 10 && (letters >= 1 || hasDigit);
+      return (word.confidence ?? 100) >= 65 && word.h >= 10 && (letters >= 2 || hasDigit);
     })
     .sort((a, b) => a.y0 - b.y0 || a.x - b.x);
   const lines: WordLine[] = [];
@@ -107,7 +108,10 @@ function groupWordLines(words: OcrWord[], relaxed = false): WordLine[] {
     let bestDiff = Infinity;
     for (const line of lines) {
       const diff = Math.abs(line.y1 - item.y1);
-      const tol = Math.max(4, line.h * 0.5);
+      const lineMedH = medianOf(line.items.map((i) => i.h));
+      const sizeRatio = Math.max(item.h, lineMedH) / Math.max(1, Math.min(item.h, lineMedH));
+      if (sizeRatio > 2.2) continue; // texto de tamaño muy distinto = otra línea (ej. "119" vs "IN THE LAST…")
+      const tol = Math.max(4, lineMedH * 0.5);
       if (diff <= tol && diff < bestDiff) {
         best = line;
         bestDiff = diff;
@@ -132,19 +136,54 @@ function groupWordLines(words: OcrWord[], relaxed = false): WordLine[] {
       });
     }
   }
-  for (const line of lines) line.items.sort((a, b) => a.x - b.x);
-  lines.sort((a, b) => a.y0 - b.y0);
+  // Una "línea" del OCR puede cruzar toda la imagen (varias etiquetas del mapa, una leyenda con
+  // puntos de colores...). Se parte donde hay un hueco mayor a ~1.2 veces la altura del texto.
+  const splitLines: WordLine[] = [];
+  for (const line of lines) {
+    line.items.sort((a, b) => a.x - b.x);
+    let group: OcrWord[] = [];
+    const flush = () => {
+      if (!group.length) return;
+      splitLines.push({
+        items: group,
+        x: Math.min(...group.map((i) => i.x)),
+        x1: Math.max(...group.map((i) => i.x + i.w)),
+        y0: Math.min(...group.map((i) => i.y0)),
+        y1: Math.max(...group.map((i) => i.y1)),
+        h: Math.max(...group.map((i) => i.h)),
+        maxH: Math.max(...group.map((i) => i.h)),
+      });
+      group = [];
+    };
+    for (const it of line.items) {
+      const last = group[group.length - 1];
+      if (last && it.x - (last.x + last.w) > Math.max(20, medianOf(line.items.map((i) => i.h)) * 1.2)) flush();
+      group.push(it);
+    }
+    flush();
+  }
+  lines.length = 0;
+  lines.push(...splitLines);
+  lines.sort((a, b) => a.y0 - b.y0 || a.x - b.x);
 
   const paragraphs: WordLine[] = [];
   for (const line of lines) {
-    const prev = paragraphs[paragraphs.length - 1];
-    const gap = prev ? line.y0 - prev.y1 : 0;
-    const sameColumn = prev && Math.abs(line.x - prev.x) < Math.max(24, (prev.x1 - prev.x) * 0.15);
-    if (prev && gap >= -4 && gap <= prev.h * (relaxed ? 1.0 : 0.75) && sameColumn) {
-      prev.items.push(...line.items);
-      prev.x = Math.min(prev.x, line.x);
-      prev.x1 = Math.max(prev.x1, line.x1);
-      prev.y1 = Math.max(prev.y1, line.y1);
+    let target: WordLine | null = null;
+    for (let i = paragraphs.length - 1; i >= 0 && i >= paragraphs.length - 8; i -= 1) {
+      const prev = paragraphs[i];
+      const gap = line.y0 - prev.y1;
+      const sameColumn = Math.abs(line.x - prev.x) < Math.max(24, (prev.x1 - prev.x) * 0.15);
+      const sizeOk = Math.max(prev.h, line.h) / Math.max(1, Math.min(prev.h, line.h)) <= 1.5;
+      if (gap >= -4 && gap <= prev.h * (relaxed ? 1.0 : 0.75) && sameColumn && sizeOk) {
+        target = prev;
+        break;
+      }
+    }
+    if (target) {
+      target.items.push(...line.items);
+      target.x = Math.min(target.x, line.x);
+      target.x1 = Math.max(target.x1, line.x1);
+      target.y1 = Math.max(target.y1, line.y1);
     } else {
       paragraphs.push({ ...line, items: [...line.items] });
     }
@@ -515,6 +554,17 @@ function overlapsMostly(a: OcrWord, b: OcrWord): boolean {
 /* Principal                                                           */
 /* ------------------------------------------------------------------ */
 
+const FUNCTION_WORDS = new Set(['the', 'of', 'in', 'on', 'at', 'to', 'for', 'and', 'or', 'a', 'an', 'is', 'are', 'was', 'by', 'with', 'from', 'off', 'last', 'your', 'my', 'our', 'this', 'that']);
+
+/** Etiqueta corta de nombre propio ("Beverly Hills", "Long Beach", "LAX"): no se debe traducir. */
+function isProperNameLabel(text: string): boolean {
+  const tokens = text.split(/\s+/).filter(Boolean);
+  if (tokens.length < 1 || tokens.length > 4) return false;
+  const cleaned = tokens.map((t) => t.replace(/[^\p{L}\p{N}'’-]/gu, '')).filter(Boolean);
+  if (!cleaned.length || cleaned.some((t) => FUNCTION_WORDS.has(t.toLowerCase()))) return false;
+  return cleaned.every((t) => /^\p{Lu}\p{Ll}[\p{L}'’-]*$/u.test(t) || /^\p{Lu}{2,4}$/u.test(t));
+}
+
 interface Rect {
   x: number;
   y: number;
@@ -590,7 +640,15 @@ export async function translateImageToCanvas(
     }
     const jobs: Job[] = [];
 
+    // Si la imagen tiene muchas etiquetas cortas de nombres propios (un mapa), se dejan tal cual.
+    const textOf = (p: WordLine) => p.items.map((word) => word.str).join(' ').replace(/\s+/g, ' ').trim();
+    const labelParagraphs = new Set(paragraphs.filter((p) => isProperNameLabel(textOf(p))));
+    const mapMode = !relaxed && labelParagraphs.size >= 5;
+    // eslint-disable-next-line no-console
+    console.debug(`[traductor] párrafos (${relaxed ? 'etapa 2' : 'etapa 1'}):`, paragraphs.map(textOf));
+
     for (const p of paragraphs) {
+      if (mapMode && labelParagraphs.has(p)) continue;
       if (relaxed) {
         // Etapa 2: se descartan manchas o ruido de tamaño muy distinto al del título, y se
         // rechazan bloques demasiado grandes (antes uno de esos borraba media foto).
@@ -612,24 +670,22 @@ export async function translateImageToCanvas(
       const segments = colorSegments(p, ctx);
       // eslint-disable-next-line no-await-in-loop
       for (const segment of segments) segment.out = await translateText(segment.text, to);
-      // Correcciones al traducir al español. Se aplican a la FRASE COMPLETA,
-      // no por segmento: el título parte "LA LIGA ES" y "¡AMAÑADO!" en colores distintos.
+      // Correcciones al traducir al español (el traductor, sin contexto, falla con "rigged"):
+      // "rigged" = "amañado/a" (no "amparado"), concordancia con "liga", y "es amañada" -> "está amañada".
       if (to === 'es') {
-        const joined = segments.map((s) => s.out).join(' ');
-        const corrected = joined
-          .replace(/\b(?:amparad|amaparad)([oa])s?\b/gi, 'amañad$1')
-          .replace(/(\bliga\b[^.!?]{0,25}?)\bamañado\b/gi, '$1amañada')
-          .replace(/\bes\s+¡?\s*(amañad[oa])\b/gi, 'está $1');
-        if (corrected !== joined) {
-          const parts = corrected.split(/\s+/);
-          let at = 0;
-          for (const segment of segments) {
-            const count = segment.out.trim().split(/\s+/).filter(Boolean).length;
-            segment.out = parts.slice(at, at + count).join(' ');
-            at += count;
-          }
+        for (const segment of segments) {
+          // Se normaliza (la "ñ" puede venir descompuesta) y se quitan caracteres invisibles.
+          let out = segment.out.normalize('NFC').replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\u00a0/g, ' ');
+          if (/\brigged\b/i.test(segment.text)) out = out.replace(/\b(?:amparad|amaparad)([oa])s?\b/gi, 'amañad$1');
+          // "la liga ... amañado" -> "amañada"
+          out = out.replace(/(\bliga\b[^.!?]{0,25}?)amañado/gi, '$1amañada');
+          // "es ¡amañada" / "es amañado" -> "está amañada"
+          out = out.replace(/\bes\s*¡?\s*(amañad[oa])/gi, 'está $1');
+          segment.out = out;
         }
       }
+      // eslint-disable-next-line no-console
+      console.debug('[traductor] segmentos:', segments.map((sg) => `${sg.text} => ${sg.out}`));
       if (!segments.some((segment) => segment.out.trim() && segment.out.trim() !== segment.text.trim())) continue;
 
       const upper = isMostlyUpper(full);
@@ -682,7 +738,7 @@ export async function translateImageToCanvas(
   // aceptan las que parecen texto real; así se descartan logos, marcas de agua y pintura facial.
   const pool: OcrWord[] = [];
   for (const wd of [...words, ...brightWords]) {
-    if ((wd.confidence ?? 100) < 45 || wd.h < 14 || wd.h > canvas.height * 0.12 || wd.w > canvas.width * 0.9) continue;
+    if ((wd.confidence ?? 100) < 45 || wd.h < Math.max(26, canvas.height * 0.02) || wd.h > canvas.height * 0.12 || wd.w > canvas.width * 0.9) continue;
     if (!/^[^\p{L}]*[\p{L}'’-]{2,}[^\p{L}]{0,2}$/u.test(wd.str)) continue;
     if (coveredFraction({ x: wd.x, y: wd.y0, w: wd.w, h: wd.h }, doneBoxes) > 0.3) continue;
     if (pool.some((o) => overlapsMostly(o, wd))) continue;
@@ -694,7 +750,7 @@ export async function translateImageToCanvas(
   // (la otra mitad del título suele escaparse del OCR general).
   const anchors = groupWordLines(pool, true)
     .map((a) => ({ a, med: medianOf(a.items.map((wd) => wd.h)) }))
-    .filter(({ a, med }) => med >= 20 && a.y1 - a.y0 <= med * 6 && looksLikeText(a.items.map((wd) => wd.str).join(' ')));
+    .filter(({ a, med }) => med >= 26 && a.y1 - a.y0 <= med * 6 && looksLikeText(a.items.map((wd) => wd.str).join(' ')));
   for (const { a, med } of anchors) {
     const reach = Math.min(160, Math.round(med * 2.2));
     const gapPx = Math.round(med * 0.1);
@@ -721,7 +777,8 @@ export async function translateImageToCanvas(
       }
     }
   }
-  if (pool.length > 0) await processWords(pool, true, looksLikeText);
+  const acceptHeadline = (t: string) => (looksLikeText(t) || /^\p{Lu}{6,}[!.?]?$/u.test(t.trim())) && !isProperNameLabel(t);
+  if (pool.length > 0) await processWords(pool, true, acceptHeadline);
 
   if (!translated.length) {
     throw new Error('No se pudo traducir la imagen: no se encontró texto legible o la traducción no cambió el texto.');
