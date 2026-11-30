@@ -2,6 +2,11 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Concordancia en frase partida (2026-11-29)
+
+- Las correcciones de español se aplican a la **frase completa** (uniendo los segmentos de color) y luego se redistribuyen entre ellos. Antes cada segmento veía solo una parte y «LA LIGA ES» + «¡AMAÑADO!» no se corregía.
+- «amparado/amaparado» → «amañado/a», concordancia con «liga» y «es amañado» → «está amañada», ahora sin depender de que el OCR lea «rigged».
+
 ## Corrección — «La liga está amañada» (2026-11-29)
 
 - Las correcciones de género y verbo se aplican siempre que la traducción salga «es amañado / es ¡amañada», sin depender de que el OCR leyera «rigged».

@@ -612,15 +612,22 @@ export async function translateImageToCanvas(
       const segments = colorSegments(p, ctx);
       // eslint-disable-next-line no-await-in-loop
       for (const segment of segments) segment.out = await translateText(segment.text, to);
-      // Correcciones al traducir al español (el traductor, sin contexto, falla con "rigged"):
-      // "rigged" = "amañado/a" (no "amparado"), concordancia con "liga", y "es amañada" -> "está amañada".
+      // Correcciones al traducir al español. Se aplican a la FRASE COMPLETA,
+      // no por segmento: el título parte "LA LIGA ES" y "¡AMAÑADO!" en colores distintos.
       if (to === 'es') {
-        for (const segment of segments) {
-          let out = segment.out;
-          if (/\brigged\b/i.test(segment.text)) out = out.replace(/\b(?:amparad|amaparad)([oa])s?\b/gi, 'amañad$1');
-          out = out.replace(/(\bliga\b[^.!?]{0,25}?)\bamañado\b/gi, '$1amañada');
-          out = out.replace(/\bes\s+¡?\s*(amañad[oa])\b/gi, 'está $1');
-          segment.out = out;
+        const joined = segments.map((s) => s.out).join(' ');
+        const corrected = joined
+          .replace(/\b(?:amparad|amaparad)([oa])s?\b/gi, 'amañad$1')
+          .replace(/(\bliga\b[^.!?]{0,25}?)\bamañado\b/gi, '$1amañada')
+          .replace(/\bes\s+¡?\s*(amañad[oa])\b/gi, 'está $1');
+        if (corrected !== joined) {
+          const parts = corrected.split(/\s+/);
+          let at = 0;
+          for (const segment of segments) {
+            const count = segment.out.trim().split(/\s+/).filter(Boolean).length;
+            segment.out = parts.slice(at, at + count).join(' ');
+            at += count;
+          }
         }
       }
       if (!segments.some((segment) => segment.out.trim() && segment.out.trim() !== segment.text.trim())) continue;
