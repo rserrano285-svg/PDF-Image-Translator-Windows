@@ -242,8 +242,12 @@ function isMostlyUpper(text: string): boolean {
 
 /** Elige el color de tinta: el original si contrasta con el fondo; si no, negro o blanco. */
 function pickInk(ink: Color, bg: Color): Color {
-  if (distance(ink, bg) >= 170) return ink;
-  return luminance(bg) < 0.5 ? { r: 255, g: 255, b: 255 } : { r: 10, g: 10, b: 10 };
+  const bgL = luminance(bg);
+  const inkL = luminance(ink);
+  const contrast = Math.abs(inkL - bgL);
+  // Solo se conserva la tinta original si contrasta de verdad con el fondo ya borrado.
+  if (contrast >= 0.35 && (bgL < 0.5) !== (inkL < 0.5)) return ink;
+  return bgL < 0.62 ? { r: 255, g: 255, b: 255 } : { r: 10, g: 10, b: 10 };
 }
 
 function averageColor(data: Uint8ClampedArray, indexes: number[]): Color | null {
@@ -847,7 +851,19 @@ export async function translateImageToCanvas(
       }
     }
   }
-  const acceptHeadline = (t: string) => (looksLikeText(t) || /^\p{Lu}{6,}[!.?]?$/u.test(t.trim())) && !isProperNameLabel(t);
+  // Etiqueta corta de mapa leída con minúsculas ("UN gardena"): no se traduce.
+  const isShortMapLabel = (t: string): boolean => {
+    const tokens = t.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length < 1 || tokens.length > 3) return false;
+    const clean = tokens.map((x) => x.replace(/[^\p{L}\p{N}'’-]/gu, '')).filter(Boolean);
+    if (!clean.length || clean.some((x) => /\d/.test(x))) return false;
+    if (clean.some((x) => /^\p{Lu}{5,}$/u.test(x))) return false; // titular en mayúsculas
+    return clean.every((x) => x.length <= 12);
+  };
+  const acceptHeadline = (t: string) =>
+    (looksLikeText(t) || /^\p{Lu}{6,}[!.?]?$/u.test(t.trim())) &&
+    !isProperNameLabel(t) &&
+    !isShortMapLabel(t);
   if (pool.length > 0) await processWords(pool, true, acceptHeadline);
 
   if (!translated.length) {

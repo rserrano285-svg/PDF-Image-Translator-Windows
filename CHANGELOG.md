@@ -2,6 +2,11 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Etiquetas de mapa y contraste (2026-11-30)
+
+- La etapa 2 también descarta etiquetas cortas de mapa aunque el OCR las lea en minúsculas («UN gardena»).
+- `pickInk` solo conserva la tinta original si contrasta de verdad; con fondo oscuro usa blanco para que el título se lea.
+
 ## Corrección — Agrupación por solapamiento vertical (2026-11-30)
 
 - Las palabras se agrupan por **solapamiento vertical** en vez de por altura: aguanta las cajas irregulares que produce la sombra del título.
