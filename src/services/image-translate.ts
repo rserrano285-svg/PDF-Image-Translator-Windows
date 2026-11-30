@@ -612,13 +612,14 @@ export async function translateImageToCanvas(
       const segments = colorSegments(p, ctx);
       // eslint-disable-next-line no-await-in-loop
       for (const segment of segments) segment.out = await translateText(segment.text, to);
-      // Sin contexto, "rigged" sale como "amparado/amaparado"; aquí significa "amañado" (o "amañada" con "liga").
+      // Correcciones al traducir al español (el traductor, sin contexto, falla con "rigged"):
+      // "rigged" = "amañado/a" (no "amparado"), concordancia con "liga", y "es amañada" -> "está amañada".
       if (to === 'es') {
         for (const segment of segments) {
-          if (!/\brigged\b/i.test(segment.text)) continue;
-          let out = segment.out.replace(/\b(?:amparad|amaparad)[oa]s?\b/gi, () => (/\bliga\b/i.test(segment.out) ? 'amañada' : 'amañado'));
-          out = out.replace(/\bes\s+¡?(amañad[oa])\b/i, 'está $1');
-          if (/!\s*$/.test(out) && !out.includes('¡')) out = `¡${out}`;
+          let out = segment.out;
+          if (/\brigged\b/i.test(segment.text)) out = out.replace(/\b(?:amparad|amaparad)([oa])s?\b/gi, 'amañad$1');
+          out = out.replace(/(\bliga\b[^.!?]{0,25}?)\bamañado\b/gi, '$1amañada');
+          out = out.replace(/\bes\s+¡?\s*(amañad[oa])\b/gi, 'está $1');
           segment.out = out;
         }
       }
@@ -641,6 +642,9 @@ export async function translateImageToCanvas(
         translated.push(out);
         return { text: upper ? out.toUpperCase() : out, color: segment.color };
       });
+      if (to === 'es' && runs.length && /!\s*$/.test(runs[runs.length - 1].text) && !runs.some((r) => r.text.includes('¡'))) {
+        runs[0] = { ...runs[0], text: `¡${runs[0].text}` };
+      }
 
       const headline = upper && p.h >= 26;
       jobs.push({

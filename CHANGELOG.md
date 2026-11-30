@@ -2,6 +2,13 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — «La liga está amañada» (2026-11-29)
+
+- Las correcciones de género y verbo se aplican siempre que la traducción salga «es amañado / es ¡amañada», sin depender de que el OCR leyera «rigged».
+- Si la frase habla de la liga se usa «amañada»; «amparado/amaparado» se cambia por «amañado/a».
+- Se agrega el signo de apertura «¡» cuando la frase termina en «!» y no lo tiene.
+- Se mantienen los topes de tamaño que evitan borrar la foto.
+
 ## Corrección — Falsos títulos en la foto (2026-11-29)
 
 - Se ignoran palabras del OCR más grandes del 12 % del alto de la imagen o del 90 % del ancho (rayas amarillas y zonas claras del estadio).
