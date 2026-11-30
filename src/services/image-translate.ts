@@ -463,6 +463,40 @@ async function ocrAtScale(canvas: HTMLCanvasElement, mode: 'normal' | 'invert' |
   };
 }
 
+/** OCR de una franja (texto claro aislado, ampliado, con margen blanco) para encontrar líneas vecinas que se escaparon. */
+async function ocrRegion(canvas: HTMLCanvasElement, r: { x: number; y: number; w: number; h: number }, textH: number): Promise<OcrWord[]> {
+  const scale = Math.min(3, Math.max(0.5, 36 / Math.max(1, textH)));
+  const crop = document.createElement('canvas');
+  crop.width = Math.max(1, Math.round(r.w * scale));
+  crop.height = Math.max(1, Math.round(r.h * scale));
+  const cctx = crop.getContext('2d');
+  if (!cctx) return [];
+  cctx.imageSmoothingQuality = 'high';
+  cctx.drawImage(canvas, r.x, r.y, r.w, r.h, 0, 0, crop.width, crop.height);
+  const mask = brightTextMask(crop);
+  const pad = 24;
+  const work = document.createElement('canvas');
+  work.width = crop.width + pad * 2;
+  work.height = crop.height + pad * 2;
+  const wctx = work.getContext('2d');
+  if (!wctx) return [];
+  wctx.fillStyle = '#ffffff';
+  wctx.fillRect(0, 0, work.width, work.height);
+  wctx.drawImage(mask, pad, pad);
+  const result = await ocrImage(work, { psm: '6' });
+  return result.words
+    .filter((wd) => (wd.confidence ?? 100) >= 30)
+    .map((wd) => ({
+      str: wd.str,
+      x: r.x + (wd.x - pad) / scale,
+      y0: r.y + (wd.y0 - pad) / scale,
+      y1: r.y + (wd.y1 - pad) / scale,
+      w: wd.w / scale,
+      h: wd.h / scale,
+      confidence: wd.confidence,
+    }));
+}
+
 function overlapsMostly(a: OcrWord, b: OcrWord): boolean {
   const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
   const iy = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
@@ -558,10 +592,14 @@ export async function translateImageToCanvas(
       const segments = colorSegments(p, ctx);
       // eslint-disable-next-line no-await-in-loop
       for (const segment of segments) segment.out = await translateText(segment.text, to);
-      // Sin contexto, "rigged" a veces sale como "amparado"; en este caso significa "amañado".
+      // Sin contexto, "rigged" sale como "amparado/amaparado"; aquí significa "amañado" (o "amañada" con "liga").
       if (to === 'es') {
         for (const segment of segments) {
-          if (/\brigged\b/i.test(segment.text)) segment.out = segment.out.replace(/\b(?:amparad|amaparad)([oa])s?\b/gi, 'amañad$1');
+          if (!/\brigged\b/i.test(segment.text)) continue;
+          let out = segment.out.replace(/\b(?:amparad|amaparad)[oa]s?\b/gi, () => (/\bliga\b/i.test(segment.out) ? 'amañada' : 'amañado'));
+          out = out.replace(/\bes\s+¡?(amañad[oa])\b/i, 'está $1');
+          if (/!\s*$/.test(out) && !out.includes('¡')) out = `¡${out}`;
+          segment.out = out;
         }
       }
       if (!segments.some((segment) => segment.out.trim() && segment.out.trim() !== segment.text.trim())) continue;
@@ -621,6 +659,34 @@ export async function translateImageToCanvas(
   }
   // eslint-disable-next-line no-console
   console.debug('[traductor] palabras candidatas (etapa 2):', pool.map((wd) => wd.str).join(' '));
+  // Líneas vecinas: si se encontró una línea de título, se busca otra justo arriba o abajo
+  // (la otra mitad del título suele escaparse del OCR general).
+  const anchors = groupWordLines(pool, true).filter(
+    (a) => a.h >= 20 && looksLikeText(a.items.map((wd) => wd.str).join(' '))
+  );
+  for (const a of anchors) {
+    const reach = Math.round(a.h * 2.4);
+    const gapPx = Math.round(a.h * 0.1);
+    const x0 = Math.max(0, Math.round(a.x - a.h));
+    for (const dir of ['above', 'below'] as const) {
+      const y0 = dir === 'above' ? Math.max(0, Math.round(a.y0) - reach) : Math.min(canvas.height, Math.round(a.y1) + gapPx);
+      const y1 = dir === 'above' ? Math.max(0, Math.round(a.y0) - gapPx) : Math.min(canvas.height, Math.round(a.y1) + reach);
+      if (y1 - y0 < 12 || canvas.width - x0 < 20) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const found = await ocrRegion(canvas, { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 }, a.h);
+      for (const g of groupWordLines(found, true)) {
+        const text = g.items.map((wd) => wd.str).join(' ');
+        if (!looksLikeText(text) || g.h < a.h * 0.6 || g.h > a.h * 1.5) continue;
+        // eslint-disable-next-line no-console
+        console.debug(`[traductor] línea vecina (${dir}):`, text);
+        for (const wd of g.items) {
+          if (pool.some((o) => overlapsMostly(o, wd))) continue;
+          if (coveredFraction({ x: wd.x, y: wd.y0, w: wd.w, h: wd.h }, doneBoxes) > 0.3) continue;
+          pool.push({ ...wd, confidence: 100 });
+        }
+      }
+    }
+  }
   if (pool.length > 0) await processWords(pool, true, looksLikeText);
 
   if (!translated.length) {

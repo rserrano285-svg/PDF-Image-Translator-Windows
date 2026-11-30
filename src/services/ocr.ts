@@ -34,9 +34,11 @@ function toBlob(image: Blob | HTMLCanvasElement): Promise<Blob> {
       });
 }
 
-export async function ocrImage(image: Blob | HTMLCanvasElement): Promise<OcrResult> {
+export async function ocrImage(image: Blob | HTMLCanvasElement, options?: { psm?: string }): Promise<OcrResult> {
   const worker = await createWorker('eng');
   try {
+    // psm '6' = un bloque de texto; ayuda con títulos de una o dos líneas.
+    if (options?.psm) await worker.setParameters({ tessedit_pageseg_mode: options.psm } as never);
     // En v7 hay que pedir explícitamente los bloques para obtener posiciones.
     const { data } = await worker.recognize(await toBlob(image), {}, { text: true, blocks: true });
     const lines: OcrLine[] = [];

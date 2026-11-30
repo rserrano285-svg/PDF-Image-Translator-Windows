@@ -2,6 +2,13 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Línea superior del título (2026-11-29)
+
+- `ocr.ts` permite leer un bloque de texto recortado con una opción nueva.
+- Cuando se detecta el título, se recorta y amplía la franja vecina, se convierte a blanco y negro y se lee como bloque; si parece una frase real y de tamaño similar, se une al título.
+- Corrección de `rigged`: «amañada» cuando habla de la liga, «amañado» en otros casos; «ES ¡AMAÑADA!» → «ESTÁ AMAÑADA» y el signo «¡» al inicio.
+- Mensajes de depuración `[traductor]` en consola para ver qué leyó el OCR.
+
 ## Corrección — Título de abajo (2026-11-29)
 
 - La etapa 2 junta todas las palabras claras que faltaron y las reagrupa en una sola frase, con interlineado algo mayor para que las dos líneas del título queden juntas.
