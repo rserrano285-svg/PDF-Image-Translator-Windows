@@ -140,7 +140,7 @@ function groupWordLines(words: OcrWord[], relaxed = false): WordLine[] {
     const prev = paragraphs[paragraphs.length - 1];
     const gap = prev ? line.y0 - prev.y1 : 0;
     const sameColumn = prev && Math.abs(line.x - prev.x) < Math.max(24, (prev.x1 - prev.x) * 0.15);
-    if (prev && gap >= -4 && gap <= prev.h * 0.75 && sameColumn) {
+    if (prev && gap >= -4 && gap <= prev.h * (relaxed ? 1.0 : 0.75) && sameColumn) {
       prev.items.push(...line.items);
       prev.x = Math.min(prev.x, line.x);
       prev.x1 = Math.max(prev.x1, line.x1);
@@ -498,8 +498,10 @@ function looksLikeText(str: string): boolean {
   const tokens = str.split(/\s+/).filter(Boolean);
   if (!tokens.length) return false;
   const alpha = tokens.filter((t) => (t.match(/\p{L}/gu) ?? []).length >= 2 && /^[\p{L}\p{N}'’.,!?¿¡:;"“”()-]+$/u.test(t));
-  if (alpha.length >= 3 && alpha.length / tokens.length >= 0.7) return true;
-  return detectLanguage(str) !== null && alpha.length >= 2;
+  const ratio = alpha.length / tokens.length;
+  if (detectLanguage(str) !== null && alpha.length >= 2 && ratio >= 0.6) return true;
+  const avgLen = alpha.reduce((acc, t) => acc + t.length, 0) / Math.max(1, alpha.length);
+  return alpha.length >= 4 && ratio >= 0.8 && avgLen >= 4;
 }
 
 export async function translateImageToCanvas(
@@ -529,7 +531,7 @@ export async function translateImageToCanvas(
   const doneBoxes: Rect[] = [];
 
   /** Agrupa en párrafos, traduce cada párrafo completo, borra el original y dibuja la traducción. */
-  const processWords = async (wordList: OcrWord[], relaxed = false): Promise<void> => {
+  const processWords = async (wordList: OcrWord[], relaxed = false, accept?: (text: string) => boolean): Promise<void> => {
     const paragraphs = groupWordLines(wordList, relaxed);
 
     // Espacio libre debajo de cada párrafo (el español suele ser más largo).
@@ -551,10 +553,17 @@ export async function translateImageToCanvas(
     for (const p of paragraphs) {
       const full = p.items.map((word) => word.str).join(' ').replace(/\s+/g, ' ').trim();
       if ((full.match(/\p{L}/gu) ?? []).length < 3) continue; // ruido: "EF", "o", símbolos…
+      if (accept && !accept(full)) continue;
 
       const segments = colorSegments(p, ctx);
       // eslint-disable-next-line no-await-in-loop
       for (const segment of segments) segment.out = await translateText(segment.text, to);
+      // Sin contexto, "rigged" a veces sale como "amparado"; en este caso significa "amañado".
+      if (to === 'es') {
+        for (const segment of segments) {
+          if (/\brigged\b/i.test(segment.text)) segment.out = segment.out.replace(/\b(?:amparad|amaparad)([oa])s?\b/gi, 'amañad$1');
+        }
+      }
       if (!segments.some((segment) => segment.out.trim() && segment.out.trim() !== segment.text.trim())) continue;
 
       const upper = isMostlyUpper(full);
@@ -599,37 +608,20 @@ export async function translateImageToCanvas(
   // Etapa 1: palabras seguras del OCR.
   if (words.length > 0) await processWords(words);
 
-  // Etapa 2: líneas que la etapa 1 no cubrió (por ejemplo, títulos con letra estilizada sobre la
-  // foto, donde el OCR tiene poca confianza por palabra). Se aceptan solo si parecen frases reales.
-  const candidateLines: OcrLine[] = [];
-  for (const line of [...normal.lines, ...inverted.lines, ...bright.lines]) {
-    if (line.h < 10 || !looksLikeText(line.str)) continue;
-    if (coveredFraction(line as Rect & { str: string }, doneBoxes) > 0.3) continue;
-    if (coveredFraction(line as Rect & { str: string }, candidateLines as Array<Rect & { str: string }>) > 0.5) continue;
-    candidateLines.push(line);
+  // Etapa 2: palabras que la etapa 1 no cubrió (por ejemplo, títulos con letra estilizada sobre la
+  // foto, donde el OCR tiene poca confianza por palabra). Se reagrupan en frases completas y solo se
+  // aceptan las que parecen texto real; así se descartan logos, marcas de agua y pintura facial.
+  const pool: OcrWord[] = [];
+  for (const wd of [...words, ...brightWords]) {
+    if ((wd.confidence ?? 100) < 45 || wd.h < 14) continue;
+    if (!/^[^\p{L}]*[\p{L}'’-]{2,}[^\p{L}]{0,2}$/u.test(wd.str)) continue;
+    if (coveredFraction({ x: wd.x, y: wd.y0, w: wd.w, h: wd.h }, doneBoxes) > 0.3) continue;
+    if (pool.some((o) => overlapsMostly(o, wd))) continue;
+    pool.push({ ...wd, confidence: 100 });
   }
   // eslint-disable-next-line no-console
-  console.debug('[traductor] líneas candidatas (etapa 2):', candidateLines.map((l) => l.str));
-  if (candidateLines.length > 0) {
-    const stage2: OcrWord[] = [];
-    for (const line of candidateLines) {
-      const insideAll = [...words, ...brightWords].filter((wd) => {
-        const cx = wd.x + wd.w / 2;
-        const cy = (wd.y0 + wd.y1) / 2;
-        return cx >= line.x - 2 && cx <= line.x + line.w + 2 && cy >= line.y - 2 && cy <= line.y + line.h + 2;
-      });
-      const inside: OcrWord[] = [];
-      for (const wd of insideAll) if (!inside.some((o) => overlapsMostly(o, wd))) inside.push(wd);
-      const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
-      const wordLetters = inside.reduce((acc, wd) => acc + letters(wd.str), 0);
-      if (inside.length >= 2 && wordLetters >= letters(line.str) * 0.7) {
-        stage2.push(...inside.map((wd) => ({ ...wd, confidence: 100 })));
-      } else {
-        stage2.push({ str: line.str, x: line.x, y0: line.y, y1: line.y + line.h, w: line.w, h: line.h, confidence: 100 });
-      }
-    }
-    await processWords(stage2, true);
-  }
+  console.debug('[traductor] palabras candidatas (etapa 2):', pool.map((wd) => wd.str).join(' '));
+  if (pool.length > 0) await processWords(pool, true, looksLikeText);
 
   if (!translated.length) {
     throw new Error('No se pudo traducir la imagen: no se encontró texto legible o la traducción no cambió el texto.');

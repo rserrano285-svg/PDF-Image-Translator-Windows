@@ -2,6 +2,13 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Título de abajo (2026-11-29)
+
+- La etapa 2 junta todas las palabras claras que faltaron y las reagrupa en una sola frase, con interlineado algo mayor para que las dos líneas del título queden juntas.
+- Corrección de traducción: `rigged` → `amañado/amañada` en vez de `amparado/amaparado`.
+- Filtro más estricto para texto falso del OCR (logos, marcas de agua tipo «© XPB / Alamy» o «No» suelto).
+- Mensaje de depuración `[traductor] palabras candidatas (etapa 2)` en la consola.
+
 ## Mejora — Letras más grandes (2026-11-29)
 
 - El tamaño inicial de partida sube de `h × 1.05` a `h × 1.2`.
