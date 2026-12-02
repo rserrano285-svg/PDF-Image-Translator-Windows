@@ -112,7 +112,7 @@ input[type='file'] { display: none; }
 
 .lang-row { display: flex; align-items: center; justify-content: flex-end; gap: .75rem; }
 .lang-label { font-weight: 600; }
-#to-lang { padding: .65rem .8rem; border: 1px solid var(--line); border-radius: 11px; font-size: .95rem; background: var(--glass-2); color: var(--text); backdrop-filter: blur(10px); }
+#from-lang, #to-lang { padding: .65rem .8rem; border: 1px solid var(--line); border-radius: 11px; font-size: .95rem; background: var(--glass-2); color: var(--text); backdrop-filter: blur(10px); }
 
 .msg { margin: .4rem 0 0; font-weight: 600; }
 .msg.error { color: #b3261e; }

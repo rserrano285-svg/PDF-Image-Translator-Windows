@@ -2,6 +2,10 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Mejora — Selector de idioma de origen con el mismo estilo (2026-12-03)
+
+- «Detectar idioma» usa ahora el mismo estilo que el selector «Traducir a» (mismo borde, relleno y redondeo).
+
 ## Corrección — Frases partidas y texto superpuesto (2026-12-03)
 
 - El OCR partía una misma frase en dos bloques («You see where» / «done better or taken a different»), que se dibujaban encimados. Ahora los bloques contiguos sin signo de puntuación se unen **antes** de borrar y dibujar (`mergeOverlappingParagraphs`).
