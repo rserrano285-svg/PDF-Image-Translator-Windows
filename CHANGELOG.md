@@ -2,6 +2,13 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — OCR sobre imagen inmutable y deduplicación (2026-12-03)
+
+- Todas las pasadas de OCR, incluida la búsqueda de líneas vecinas, leen una **copia inmutable** de la imagen original; nunca el canvas donde ya se borró y dibujó.
+- Las detecciones de las tres pasadas se **deduplican** antes de agrupar (`dedupeOcrWords`).
+- Un bloque ya traducido no se borra ni se dibuja dos veces (`coveredFraction` sobre `doneBoxes`).
+- Pruebas nuevas para duplicados y para la fuente del OCR secundario (`ocrCanvasFor`): suite **10/10**.
+
 ## Corrección — Texto centrado, marcas y confianza (2026-12-02)
 
 - Las líneas centradas se agrupan por su centro y la traducción se vuelve a centrar en el mismo eje.

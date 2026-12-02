@@ -107,48 +107,6 @@ function modeColor(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   return { r: best.r / best.count, g: best.g / best.count, b: best.b / best.count };
 }
 
-/** ¿Es liso el fondo? Sobre foto se deja el texto original en vez de destruirlo. */
-function uniformBand(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): boolean {
-  const area = readPixels(ctx, x, y, w, h);
-  if (!area) return false;
-  let min = 255, max = 0;
-  const stepX = Math.max(1, Math.floor(area.w / 60));
-  const stepY = Math.max(1, Math.floor(area.h / 8));
-  for (let py = 0; py < area.h; py += stepY) {
-    for (let px = 0; px < area.w; px += stepX) {
-      const i = (py * area.w + px) * 4;
-      if (area.data[i + 3] < 200) continue;
-      const lum = 0.2126 * area.data[i] + 0.7152 * area.data[i + 1] + 0.0722 * area.data[i + 2];
-      min = Math.min(min, lum);
-      max = Math.max(max, lum);
-    }
-  }
-  return max - min < 55;
-}
-
-/** Mediana de un anillo limpio alrededor del párrafo. */
-function ringColor(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, pad = 4): Color {
-  const samples: Color[] = [];
-  const push = (sx: number, sy: number, sw: number, sh: number) => {
-    const area = readPixels(ctx, sx, sy, sw, sh);
-    if (!area) return;
-    const step = Math.max(1, Math.floor(area.w / 30));
-    for (let px = 0; px < area.w; px += step) {
-      for (const py of [0, area.h - 1]) {
-        const i = (py * area.w + px) * 4;
-        if (area.data[i + 3] > 200) samples.push({ r: area.data[i], g: area.data[i + 1], b: area.data[i + 2] });
-      }
-    }
-  };
-  push(x - pad, y - pad, w + pad * 2, pad);
-  push(x - pad, y + h, w + pad * 2, pad);
-  push(x - pad, y, pad, h);
-  push(x + w, y, pad, h);
-  if (!samples.length) return { r: 255, g: 255, b: 255 };
-  const median = (key: 'r' | 'g' | 'b') => samples.map((s) => s[key]).sort((a, b) => a - b)[Math.floor(samples.length / 2)];
-  return { r: median('r'), g: median('g'), b: median('b') };
-}
-
 /** Filtra ruido del OCR, agrupa en líneas y luego en párrafos completos. */
 function groupWordLines(words: OcrWord[], relaxed = false): WordLine[] {
   const passes = (word: OcrWord): boolean => {
@@ -652,6 +610,25 @@ function overlapsMostly(a: OcrWord, b: OcrWord): boolean {
   return smaller > 0 && inter / smaller > 0.3;
 }
 
+/** Fusiona detecciones repetidas de las distintas pasadas de OCR antes de tocar la imagen. */
+export function dedupeOcrWords(words: OcrWord[]): OcrWord[] {
+  const out: OcrWord[] = [];
+  for (const word of words) {
+    if (out.some((existing) => overlapsMostly(existing, word))) continue;
+    out.push(word);
+  }
+  return out;
+}
+
+/** El OCR secundario siempre lee la copia original; el principal puede leer la de trabajo. */
+export function ocrCanvasFor(
+  stage: 'primary' | 'secondary',
+  working: HTMLCanvasElement,
+  source: HTMLCanvasElement
+): HTMLCanvasElement {
+  return stage === 'secondary' ? source : working;
+}
+
 /* ------------------------------------------------------------------ */
 /* Principal                                                           */
 /* ------------------------------------------------------------------ */
@@ -713,16 +690,21 @@ export async function translateImageToCanvas(
   if (!ctx) throw new Error('Canvas no disponible');
   ctx.drawImage(img, 0, 0);
 
+  // Copia inmutable: TODAS las pasadas de OCR (también la secundaria) leen de aquí.
+  const sourceCanvas = document.createElement('canvas');
+  sourceCanvas.width = canvas.width;
+  sourceCanvas.height = canvas.height;
+  const sourceCtx = sourceCanvas.getContext('2d');
+  if (!sourceCtx) throw new Error('Canvas no disponible');
+  sourceCtx.drawImage(img, 0, 0);
+
   // Pasada normal + pasada invertida (ayuda con texto blanco sobre fondo oscuro/foto).
-  const normal = await ocrAtScale(canvas, 'normal');
-  const inverted = await ocrAtScale(canvas, 'invert');
+  const normal = await ocrAtScale(sourceCanvas, 'normal');
+  const inverted = await ocrAtScale(sourceCanvas, 'invert');
   // Tercera pasada: solo el texto claro (títulos blancos/amarillos sobre fotos oscuras).
-  const bright = await ocrAtScale(canvas, 'bright');
-  const brightWords: OcrWord[] = bright.words;
-  const words: OcrWord[] = [...normal.words];
-  for (const candidate of inverted.words) {
-    if (!words.some((existing) => overlapsMostly(existing, candidate))) words.push(candidate);
-  }
+  const bright = await ocrAtScale(sourceCanvas, 'bright');
+  const brightWords: OcrWord[] = dedupeOcrWords(bright.words);
+  const words: OcrWord[] = dedupeOcrWords([...normal.words, ...inverted.words]);
   const ocrText = normal.lines.length ? normal.lines.map((l) => l.str).join('\n') : normal.text;
   const translated: string[] = [];
   const doneBoxes: Rect[] = [];
@@ -828,6 +810,8 @@ export async function translateImageToCanvas(
       const boxY = Math.max(0, p.y0 - pad);
       const boxW = Math.min(p.x1 - p.x + pad * 2, canvas.width - boxX);
       const boxH = Math.min(paraH + pad * 2, canvas.height - boxY);
+      // Un bloque ya traducido no se borra ni se dibuja dos veces.
+      if (coveredFraction({ x: boxX, y: boxY, w: boxW, h: boxH }, doneBoxes) > 0.35) continue;
 
       // El texto en español puede usar un poco más de ancho, pero siempre dentro del marco de la imagen.
       const align = alignOf(p);
@@ -924,7 +908,11 @@ export async function translateImageToCanvas(
       const y1 = dir === 'above' ? Math.max(0, Math.round(a.y0) - gapPx) : Math.min(canvas.height, Math.round(a.y1) + reach);
       if (y1 - y0 < 12 || canvas.width - x0 < 20) continue;
       // eslint-disable-next-line no-await-in-loop
-      const found = (await ocrRegion(canvas, { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 }, a.med)).filter(
+      const found = (await ocrRegion(
+        ocrCanvasFor('secondary', canvas, sourceCanvas),
+        { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 },
+        a.med
+      )).filter(
         (wd) => wd.h <= canvas.height * 0.12 && wd.w <= canvas.width * 0.9
       );
       for (const g of groupWordLines(found, true)) {
