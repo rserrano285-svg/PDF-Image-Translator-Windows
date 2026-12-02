@@ -486,7 +486,7 @@ export default function App() {
             <section className="result">
               <div className="result-head">
                 <h2>PDF traducido</h2>
-                <a className="btn download" href={result.blobUrl} download={result.downloadName} onClick={saveWithPicker}>
+                <a className="btn primary download" href={result.blobUrl} download={result.downloadName} onClick={saveWithPicker}>
                   Guardar PDF traducido ({result.pageCount}
                   {result.totalPages > result.pageCount ? ` de ${result.totalPages}` : ''})
                 </a>
@@ -515,7 +515,7 @@ export default function App() {
             <section className="result">
               <div className="result-head">
                 <h2>Imagen traducida</h2>
-                <a className="btn download" href={result.blobUrl} download={result.downloadName} onClick={saveWithPicker}>
+                <a className="btn primary download" href={result.blobUrl} download={result.downloadName} onClick={saveWithPicker}>
                   Guardar imagen traducida
                 </a>
               </div>

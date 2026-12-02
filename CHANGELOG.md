@@ -2,6 +2,10 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Mejora — Botón de guardar con estilo principal (2026-12-03)
+
+- «Guardar imagen traducida» y «Guardar PDF traducido» usan ahora el mismo estilo azul que «Traducir imagen».
+
 ## Corrección — OCR sobre imagen inmutable y deduplicación (2026-12-03)
 
 - Todas las pasadas de OCR, incluida la búsqueda de líneas vecinas, leen una **copia inmutable** de la imagen original; nunca el canvas donde ya se borró y dibujó.
