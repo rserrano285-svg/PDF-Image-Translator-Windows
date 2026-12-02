@@ -2,6 +2,14 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Frases partidas y texto superpuesto (2026-12-03)
+
+- El OCR partía una misma frase en dos bloques («You see where» / «done better or taken a different»), que se dibujaban encimados. Ahora los bloques contiguos sin signo de puntuación se unen **antes** de borrar y dibujar (`mergeOverlappingParagraphs`).
+- Cada traducción se limita al hueco real hasta el siguiente bloque, para que las líneas no se encimen.
+- El color del texto se lee de la imagen original, nunca del canvas ya modificado.
+- Botones de guardar visualmente idénticos a «Traducir imagen».
+- Pruebas de regresión para duplicados, frases partidas y columnas separadas: suite **14/14**.
+
 ## Mejora — Botón de guardar con estilo principal (2026-12-03)
 
 - «Guardar imagen traducida» y «Guardar PDF traducido» usan ahora el mismo estilo azul que «Traducir imagen».

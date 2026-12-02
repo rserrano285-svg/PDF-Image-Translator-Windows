@@ -239,6 +239,54 @@ function groupWordLines(words: OcrWord[], relaxed = false): WordLine[] {
   return paragraphs;
 }
 
+/**
+ * Dos bloques cuyas cajas se solapan son el mismo texto detectado dos veces (o una
+ * frase partida por el OCR). Se unen ANTES de borrar/dibujar para que el párrafo
+ * se traduzca y se componga una sola vez.
+ */
+export function mergeOverlappingParagraphs(paragraphs: WordLine[]): WordLine[] {
+  const out: WordLine[] = [];
+  for (const source of [...paragraphs].sort((a, b) => a.y0 - b.y0 || a.x - b.x)) {
+    let current = { ...source, items: [...source.items], lines: [...(source.lines ?? [])] };
+    let merged = true;
+    while (merged) {
+      merged = false;
+      for (let i = 0; i < out.length; i += 1) {
+        const q = out[i];
+        const ix = Math.max(0, Math.min(current.x1, q.x1) - Math.max(current.x, q.x));
+        const iy = Math.max(0, Math.min(current.y1, q.y1) - Math.max(current.y0, q.y0));
+        const smaller = Math.min((current.x1 - current.x) * (current.y1 - current.y0), (q.x1 - q.x) * (q.y1 - q.y0));
+        const overlaps = smaller > 0 && (ix * iy) / smaller > 0.18;
+        // El OCR suele partir una frase entre dos líneas ("You see where" / "done better...").
+        // Si el bloque de arriba no termina en signo y el de abajo está pegado, es el MISMO
+        // párrafo: se unen para traducirlo y dibujarlo una sola vez.
+        const gap = current.y0 - q.y1;
+        const sharedX = Math.min(current.x1, q.x1) - Math.max(current.x, q.x);
+        const upperText = q.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
+        const continues =
+          gap >= -6 && gap <= Math.max(10, q.h * 1.25) && sharedX > 0 &&
+          !/[.!?…:;]["'”’]?$/.test(upperText);
+        if (!overlaps && !continues) continue;
+        current = {
+          ...q,
+          items: [...q.items, ...current.items],
+          x: Math.min(q.x, current.x),
+          x1: Math.max(q.x1, current.x1),
+          y0: Math.min(q.y0, current.y0),
+          y1: Math.max(q.y1, current.y1),
+          h: Math.max(q.h, current.h),
+          lines: [...(q.lines ?? []), ...(current.lines ?? [])],
+        };
+        out.splice(i, 1);
+        merged = true;
+        break;
+      }
+    }
+    out.push(current);
+  }
+  return out;
+}
+
 /** Divide una línea en tramos de igual color (etiqueta roja + texto blanco). */
 function colorSegments(line: WordLine, ctx: CanvasRenderingContext2D): ColorSegment[] {
   const segments: ColorSegment[] = [];
@@ -530,7 +578,11 @@ interface ScaledOcr {
 }
 
 /** OCR con la imagen ampliada (hasta 1600 px de ancho) y coordenadas devueltas a la escala original. */
-async function ocrAtScale(canvas: HTMLCanvasElement, mode: 'normal' | 'invert' | 'bright'): Promise<ScaledOcr> {
+async function ocrAtScale(
+  canvas: HTMLCanvasElement,
+  mode: 'normal' | 'invert' | 'bright',
+  source: string
+): Promise<ScaledOcr> {
   const scale = canvas.width >= 1600 ? 1 : Math.min(3, 1600 / Math.max(1, canvas.width));
   const work = document.createElement('canvas');
   work.width = Math.max(1, Math.round(canvas.width * scale));
@@ -539,7 +591,7 @@ async function ocrAtScale(canvas: HTMLCanvasElement, mode: 'normal' | 'invert' |
   if (!wctx) throw new Error('Canvas no disponible');
   wctx.imageSmoothingQuality = 'high';
   wctx.drawImage(canvas, 0, 0, work.width, work.height);
-  const result = await ocrImage(mode === 'invert' ? invertedCopy(work) : mode === 'bright' ? brightTextMask(work) : work);
+  const result = await ocrImage(mode === 'invert' ? invertedCopy(work) : mode === 'bright' ? brightTextMask(work) : work, { source });
   const k = 1 / scale;
   return {
     text: result.text,
@@ -557,7 +609,12 @@ async function ocrAtScale(canvas: HTMLCanvasElement, mode: 'normal' | 'invert' |
 }
 
 /** OCR de una franja (texto claro aislado, ampliado, con margen blanco) para encontrar líneas vecinas que se escaparon. */
-async function ocrRegion(canvas: HTMLCanvasElement, r: { x: number; y: number; w: number; h: number }, textH: number): Promise<OcrWord[]> {
+async function ocrRegion(
+  canvas: HTMLCanvasElement,
+  r: { x: number; y: number; w: number; h: number },
+  textH: number,
+  source: string
+): Promise<OcrWord[]> {
   const scale = Math.min(3, Math.max(0.5, 36 / Math.max(1, textH)));
   const crop = document.createElement('canvas');
   crop.width = Math.max(1, Math.round(r.w * scale));
@@ -576,7 +633,7 @@ async function ocrRegion(canvas: HTMLCanvasElement, r: { x: number; y: number; w
   wctx.fillStyle = '#ffffff';
   wctx.fillRect(0, 0, work.width, work.height);
   wctx.drawImage(mask, pad, pad);
-  const result = await ocrImage(work, { psm: '6' });
+  const result = await ocrImage(work, { psm: '6', source });
   return result.words
     .filter((wd) => (wd.confidence ?? 100) >= 30)
     .map((wd) => ({
@@ -680,7 +737,8 @@ function looksLikeText(str: string): boolean {
 
 export async function translateImageToCanvas(
   blob: Blob,
-  to: Lang = 'es'
+  to: Lang = 'es',
+  from = 'auto'
 ): Promise<{ canvas: HTMLCanvasElement; text: string; ocrText: string }> {
   const img = await loadImage(blob);
   const canvas = document.createElement('canvas');
@@ -699,10 +757,10 @@ export async function translateImageToCanvas(
   sourceCtx.drawImage(img, 0, 0);
 
   // Pasada normal + pasada invertida (ayuda con texto blanco sobre fondo oscuro/foto).
-  const normal = await ocrAtScale(sourceCanvas, 'normal');
-  const inverted = await ocrAtScale(sourceCanvas, 'invert');
+  const normal = await ocrAtScale(sourceCanvas, 'normal', from);
+  const inverted = await ocrAtScale(sourceCanvas, 'invert', from);
   // Tercera pasada: solo el texto claro (títulos blancos/amarillos sobre fotos oscuras).
-  const bright = await ocrAtScale(sourceCanvas, 'bright');
+  const bright = await ocrAtScale(sourceCanvas, 'bright', from);
   const brightWords: OcrWord[] = dedupeOcrWords(bright.words);
   const words: OcrWord[] = dedupeOcrWords([...normal.words, ...inverted.words]);
   const ocrText = normal.lines.length ? normal.lines.map((l) => l.str).join('\n') : normal.text;
@@ -711,8 +769,13 @@ export async function translateImageToCanvas(
   const bigAnchors: Array<{ x: number; y0: number; y1: number; med: number }> = [];
 
   /** Agrupa en párrafos, traduce cada párrafo completo, borra el original y dibuja la traducción. */
-  const processWords = async (wordList: OcrWord[], relaxed = false, accept?: (text: string) => boolean): Promise<void> => {
-    const paragraphs = groupWordLines(wordList, relaxed);
+  const processWords = async (
+    wordList: OcrWord[],
+    relaxed = false,
+    accept?: (text: string) => boolean,
+    sampleCtx: CanvasRenderingContext2D = ctx
+  ): Promise<void> => {
+    const paragraphs = mergeOverlappingParagraphs(groupWordLines(wordList, relaxed));
 
     // Espacio libre debajo de cada párrafo (el español suele ser más largo).
     for (const p of paragraphs) {
@@ -774,7 +837,8 @@ export async function translateImageToCanvas(
       // En un mapa, solo se traduce texto que parece una frase real (no "Gardena 91" ni restos de escudos de carretera).
       if (mapMode && !relaxed && !(looksLikeText(full) || detectLanguage(full) !== null || /^\p{Lu}{6,}[!.?]?$/u.test(full) || /\d{1,2}:\d{2}/.test(full))) continue;
 
-      const segments = colorSegments(p, ctx);
+      // El color se lee de la imagen original: la de trabajo ya puede tener texto dibujado.
+      const segments = colorSegments(p, sampleCtx);
       // eslint-disable-next-line no-await-in-loop
       for (const segment of segments) segment.out = await translateText(segment.text, to);
       // Correcciones al traducir al español (el traductor, sin contexto, falla con "rigged"):
@@ -856,6 +920,23 @@ export async function translateImageToCanvas(
       });
     }
 
+    // La traducción no puede invadir el bloque de abajo, ni uno dibujado en otra etapa.
+    // Así aunque el OCR parta una frase en dos, las líneas nunca se enciman.
+    const occupied: Rect[] = [
+      ...doneBoxes,
+      ...jobs.map((job) => ({ x: job.boxX, y: job.boxY, w: job.boxW, h: job.boxH })),
+    ];
+    for (const job of jobs) {
+      const x0 = job.textX;
+      const x1 = x0 + job.textW;
+      let limit = canvas.height - job.textTop - 2;
+      for (const b of occupied) {
+        if (b.y < job.textTop - 2 || Math.min(x1, b.x + b.w) - Math.max(x0, b.x) <= 0) continue;
+        limit = Math.min(limit, b.y - job.textTop - 4);
+      }
+      job.textMaxH = Math.max(job.boxH, Math.min(job.textMaxH, limit));
+    }
+
     // 1) Borrar todos los originales. 2) Dibujar todas las traducciones.
     const backgrounds = jobs.map((job) => eraseBox(ctx, job.boxX, job.boxY, job.boxW, job.boxH));
     jobs.forEach((job, index) => {
@@ -872,7 +953,7 @@ export async function translateImageToCanvas(
   };
 
   // Etapa 1: palabras seguras del OCR.
-  if (words.length > 0) await processWords(words);
+  if (words.length > 0) await processWords(words, false, undefined, sourceCtx);
 
   // Etapa 2: palabras que la etapa 1 no cubrió (por ejemplo, títulos con letra estilizada sobre la
   // foto, donde el OCR tiene poca confianza por palabra). Se reagrupan en frases completas y solo se
@@ -911,7 +992,8 @@ export async function translateImageToCanvas(
       const found = (await ocrRegion(
         ocrCanvasFor('secondary', canvas, sourceCanvas),
         { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 },
-        a.med
+        a.med,
+        from
       )).filter(
         (wd) => wd.h <= canvas.height * 0.12 && wd.w <= canvas.width * 0.9
       );
@@ -935,7 +1017,7 @@ export async function translateImageToCanvas(
     }
   }
   const acceptHeadline = (t: string) => (looksLikeText(t) || /^\p{Lu}{6,}[!.?]?$/u.test(t.trim())) && !isProperNameLabel(t);
-  if (pool.length > 0) await processWords(pool, true, acceptHeadline);
+  if (pool.length > 0) await processWords(pool, true, acceptHeadline, sourceCtx);
 
   if (!translated.length) {
     throw new Error('No se pudo traducir la imagen: no se encontró texto legible o la traducción no cambió el texto.');

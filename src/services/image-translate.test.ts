@@ -1,4 +1,4 @@
-import { isHandleOrBrand, dedupeOcrWords, ocrCanvasFor } from './image-translate';
+import { isHandleOrBrand, dedupeOcrWords, ocrCanvasFor, mergeOverlappingParagraphs } from './image-translate';
 
 jest.mock('tesseract.js', () => ({ createWorker: jest.fn() }));
 
@@ -12,6 +12,46 @@ describe('deduplicación de detecciones', () => {
     const result = dedupeOcrWords(words);
     expect(result).toHaveLength(2);
     expect(result.map((w) => w.str)).toEqual(['Your', 'consciousness']);
+  });
+});
+
+describe('bloques que se solapan', () => {
+  const paragraph = (str: string, x: number, y0: number, y1: number) => {
+    const word = { str, x, y0, y1, w: 200, h: y1 - y0 };
+    return {
+      items: [word], x, x1: x + word.w, y0, y1, h: word.h, maxH: word.h,
+      lines: [{ x, x1: x + word.w }],
+    };
+  };
+
+  it('une en un solo párrafo dos detecciones encimadas (la frase no se dibuja dos veces)', () => {
+    const first = paragraph('you couldve done better', 200, 900, 950);
+    const second = paragraph('or taken a different route', 210, 940, 990);
+    const result = mergeOverlappingParagraphs([first, second]);
+    expect(result).toHaveLength(1);
+    expect(result[0].items).toHaveLength(2);
+    expect(result[0].y0).toBe(900);
+    expect(result[0].y1).toBe(990);
+  });
+
+  it('une la frase partida por el OCR entre dos líneas (misma idea, una sola composición)', () => {
+    const first = paragraph('You see where', 300, 900, 950);
+    const second = paragraph('done better or taken a different', 260, 965, 1015);
+    const result = mergeOverlappingParagraphs([first, second]);
+    expect(result).toHaveLength(1);
+    expect(result[0].items.map((w) => w.str)).toEqual(['You see where', 'done better or taken a different']);
+  });
+
+  it('no une dos bloques cuando el primero termina frase', () => {
+    const first = paragraph('Ves el crecimiento.', 300, 900, 950);
+    const second = paragraph('otra idea', 260, 965, 1015);
+    expect(mergeOverlappingParagraphs([first, second])).toHaveLength(2);
+  });
+
+  it('no une bloques separados en columnas distintas', () => {
+    const left = paragraph('izquierda', 20, 900, 950);
+    const right = paragraph('derecha', 700, 900, 950);
+    expect(mergeOverlappingParagraphs([left, right])).toHaveLength(2);
   });
 });
 
