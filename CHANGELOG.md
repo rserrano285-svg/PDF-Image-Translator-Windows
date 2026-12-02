@@ -2,6 +2,13 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Corrección — Texto centrado, marcas y confianza (2026-12-02)
+
+- Las líneas centradas se agrupan por su centro y la traducción se vuelve a centrar en el mismo eje.
+- Se recuperan palabras con confianza algo menor pegadas a palabras seguras («could've», «different»).
+- Usuarios, marcas y sitios (`SourceMessages`, `@usuario`, `sitio.com`) no se traducen.
+- Prueba enfocada `image-translate.test.ts` sobre `isHandleOrBrand`; suite 8/8.
+
 ## Mejora — Idioma de origen y contexto de frase (2026-12-02)
 
 - `ocr.ts`: nuevo `ocrLanguages(source)`. El OCR respeta el idioma elegido; en automático prueba varios idiomas (`REACT_APP_OCR_AUTO_LANGS`, por defecto `eng,spa`).

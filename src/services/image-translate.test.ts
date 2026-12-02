@@ -1,18 +1,18 @@
-import { splitTranslationByWords } from './image-translate';
+import { isHandleOrBrand } from './image-translate';
 
 jest.mock('tesseract.js', () => ({ createWorker: jest.fn() }));
 
-describe('splitTranslationByWords', () => {
-  it('reparte la traducción completa entre segmentos cuando coinciden las palabras', () => {
-    expect(splitTranslationByWords('Que tengas un día maravilloso patriotas', [3, 3]))
-      .toEqual(['Que tengas un', 'día maravilloso patriotas']);
+describe('isHandleOrBrand', () => {
+  it('detecta la marca SourceMessages y no la envía al traductor', () => {
+    expect(isHandleOrBrand('SourceMessages')).toBe(true);
   });
 
-  it('devuelve null si el traductor cambió el número de palabras', () => {
-    expect(splitTranslationByWords('Un día', [3, 4])).toBeNull();
+  it('detecta usuarios y sitios web', () => {
+    expect(isHandleOrBrand('@usuario')).toBe(true);
+    expect(isHandleOrBrand('sitio.com')).toBe(true);
   });
 
-  it('no reparte texto vacío', () => {
-    expect(splitTranslationByWords('algo', [0, 0])).toBeNull();
+  it('no marca frases normales como marcas', () => {
+    expect(isHandleOrBrand('Your consciousness is expanding')).toBe(false);
   });
 });
