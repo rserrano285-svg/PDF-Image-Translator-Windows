@@ -197,6 +197,27 @@ export default function App() {
     }
   }
 
+  function onPaste(e: React.ClipboardEvent<HTMLLabelElement>) {
+    e.preventDefault();
+    setDragging(false);
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    // Buscar el primer elemento que sea una imagen
+    const imageItem = Array.from(items).find((it: any) => it.type.startsWith('image/'));
+    if (!imageItem) return;
+    // Crear un File a partir del ítem del portapapeles
+    const file = imageItem.getAsFile?.();
+    if (!file) return;
+    // Simular el cambio de archivo
+    const input = inputRef.current;
+    if (input) {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
   function browseFiles() {
     inputRef.current?.click();
   }
@@ -395,7 +416,7 @@ export default function App() {
       </header>
 
       <main className="card">
-        <section className="drop-zone" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+        <section className="drop-zone" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onPaste={onPaste}>
           <label className={classNames('drop-zone-label', { dragging })}>
             <input
               ref={inputRef}
