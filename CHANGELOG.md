@@ -2,6 +2,13 @@
 
 Convención de versiones RS App: cada cambio visible se etiqueta con una V y se registra aquí. El número de versión de `package.json` sigue el mismo orden (0.4.4).
 
+## Mejora — Idioma de origen y contexto de frase (2026-12-02)
+
+- `ocr.ts`: nuevo `ocrLanguages(source)`. El OCR respeta el idioma elegido; en automático prueba varios idiomas (`REACT_APP_OCR_AUTO_LANGS`, por defecto `eng,spa`).
+- La interfaz permite elegir el idioma del archivo y se pasa al motor de imagen.
+- La traducción se hace primero sobre el **párrafo completo** para conservar contexto; si el número de palabras no coincide con los segmentos de color, se vuelve a la traducción por tramos.
+- Pruebas nuevas: `ocr.test.ts` e `image-translate.test.ts`. Suite: 8/8 en verde.
+
 ## Corrección — Etiquetas de mapa y contraste (2026-11-30)
 
 - La etapa 2 también descarta etiquetas cortas de mapa aunque el OCR las lea en minúsculas («UN gardena»).

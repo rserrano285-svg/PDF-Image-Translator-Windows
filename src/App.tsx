@@ -115,6 +115,7 @@ export default function App() {
   const [file, setFile] = useState<File | null>(null);
   const [kind, setKind] = useState<'pdf' | 'image' | null>(null);
   const [toLang, setToLang] = useState<Lang>('es');
+  const [fromLang, setFromLang] = useState('auto');
   const [status, setStatus] = useState<'idle' | 'busy' | 'error'>('idle');
   const [message, setMessage] = useState('');
   const [warning, setWarning] = useState('');
@@ -349,7 +350,7 @@ export default function App() {
     setMessage('Reconociendo y traduciendo el texto de la imagen…');
     try {
       const { translateImageToCanvas, canvasToBlob } = await import('./services/image-translate');
-      const { canvas, text } = await translateImageToCanvas(currentFile, toLang);
+      const { canvas, text } = await translateImageToCanvas(currentFile, toLang, fromLang);
       if (!text.trim()) {
         setWarning('No se encontró texto que traducir en la imagen.');
         setStatus('idle');
@@ -448,8 +449,19 @@ export default function App() {
         </div>
 
         <div className="lang-row">
+          <label className="lang-label" htmlFor="from-lang">
+            Idioma del archivo
+          </label>
+          <select id="from-lang" value={fromLang} onChange={(e) => setFromLang(e.target.value)}>
+            <option value="auto">Detectar idioma</option>
+            {LANGUAGES.map((l) => (
+              <option key={l.value} value={l.value}>
+                {l.label}
+              </option>
+            ))}
+          </select>
           <label className="lang-label" htmlFor="to-lang">
-            Idioma de destino
+            Traducir a
           </label>
           <select id="to-lang" value={toLang} onChange={(e) => setToLang(e.target.value as Lang)}>
             {LANGUAGES.map((l) => (

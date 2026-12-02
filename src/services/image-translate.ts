@@ -35,6 +35,20 @@ interface ColorSegment {
   out: string;
 }
 
+/** Reparte una traducción completa entre segmentos usando el número de palabras original. */
+export function splitTranslationByWords(translated: string, counts: number[]): string[] | null {
+  const words = translated.trim().split(/\s+/).filter(Boolean);
+  const total = counts.reduce((a, b) => a + b, 0);
+  if (!total || words.length !== total) return null;
+  const out: string[] = [];
+  let at = 0;
+  for (const count of counts) {
+    out.push(words.slice(at, at + count).join(' '));
+    at += count;
+  }
+  return out;
+}
+
 function toHex(c: Color): string {
   const h = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
   return `#${h(c.r)}${h(c.g)}${h(c.b)}`;
@@ -493,7 +507,7 @@ interface ScaledOcr {
 }
 
 /** OCR con la imagen ampliada (hasta 1600 px de ancho) y coordenadas devueltas a la escala original. */
-async function ocrAtScale(canvas: HTMLCanvasElement, mode: 'normal' | 'invert' | 'bright'): Promise<ScaledOcr> {
+async function ocrAtScale(canvas: HTMLCanvasElement, mode: 'normal' | 'invert' | 'bright', source = 'auto'): Promise<ScaledOcr> {
   const scale = canvas.width >= 1600 ? 1 : Math.min(3, 1600 / Math.max(1, canvas.width));
   const work = document.createElement('canvas');
   work.width = Math.max(1, Math.round(canvas.width * scale));
@@ -502,7 +516,10 @@ async function ocrAtScale(canvas: HTMLCanvasElement, mode: 'normal' | 'invert' |
   if (!wctx) throw new Error('Canvas no disponible');
   wctx.imageSmoothingQuality = 'high';
   wctx.drawImage(canvas, 0, 0, work.width, work.height);
-  const result = await ocrImage(mode === 'invert' ? invertedCopy(work) : mode === 'bright' ? brightTextMask(work) : work);
+  const result = await ocrImage(
+    mode === 'invert' ? invertedCopy(work) : mode === 'bright' ? brightTextMask(work) : work,
+    { source }
+  );
   const k = 1 / scale;
   return {
     text: result.text,
@@ -520,7 +537,7 @@ async function ocrAtScale(canvas: HTMLCanvasElement, mode: 'normal' | 'invert' |
 }
 
 /** OCR de una franja (texto claro aislado, ampliado, con margen blanco) para encontrar líneas vecinas que se escaparon. */
-async function ocrRegion(canvas: HTMLCanvasElement, r: { x: number; y: number; w: number; h: number }, textH: number): Promise<OcrWord[]> {
+async function ocrRegion(canvas: HTMLCanvasElement, r: { x: number; y: number; w: number; h: number }, textH: number, source = 'auto'): Promise<OcrWord[]> {
   const scale = Math.min(3, Math.max(0.5, 36 / Math.max(1, textH)));
   const crop = document.createElement('canvas');
   crop.width = Math.max(1, Math.round(r.w * scale));
@@ -539,7 +556,7 @@ async function ocrRegion(canvas: HTMLCanvasElement, r: { x: number; y: number; w
   wctx.fillStyle = '#ffffff';
   wctx.fillRect(0, 0, work.width, work.height);
   wctx.drawImage(mask, pad, pad);
-  const result = await ocrImage(work, { psm: '6' });
+  const result = await ocrImage(work, { psm: '6', source });
   return result.words
     .filter((wd) => (wd.confidence ?? 100) >= 30)
     .map((wd) => ({
@@ -618,7 +635,8 @@ function looksLikeText(str: string): boolean {
 
 export async function translateImageToCanvas(
   blob: Blob,
-  to: Lang = 'es'
+  to: Lang = 'es',
+  from = 'auto'
 ): Promise<{ canvas: HTMLCanvasElement; text: string; ocrText: string }> {
   const img = await loadImage(blob);
   const canvas = document.createElement('canvas');
@@ -629,10 +647,10 @@ export async function translateImageToCanvas(
   ctx.drawImage(img, 0, 0);
 
   // Pasada normal + pasada invertida (ayuda con texto blanco sobre fondo oscuro/foto).
-  const normal = await ocrAtScale(canvas, 'normal');
-  const inverted = await ocrAtScale(canvas, 'invert');
+  const normal = await ocrAtScale(canvas, 'normal', from);
+  const inverted = await ocrAtScale(canvas, 'invert', from);
   // Tercera pasada: solo el texto claro (títulos blancos/amarillos sobre fotos oscuras).
-  const bright = await ocrAtScale(canvas, 'bright');
+  const bright = await ocrAtScale(canvas, 'bright', from);
   const brightWords: OcrWord[] = bright.words;
   const words: OcrWord[] = [...normal.words];
   for (const candidate of inverted.words) {
@@ -704,8 +722,20 @@ export async function translateImageToCanvas(
       if (accept && !accept(full)) continue;
 
       const segments = colorSegments(p, ctx);
+      // Traducir el párrafo completo da mejor contexto ("Have a Beautiful Day Patriots").
+      // Solo se reparte entre segmentos si el número de palabras coincide; si no, se
+      // mantiene la traducción por tramos para no alterar el formato.
+      const counts = segments.map((s) => s.text.trim().split(/\s+/).filter(Boolean).length);
+      const joined = segments.map((s) => s.text).join(' ').replace(/\s+/g, ' ').trim();
       // eslint-disable-next-line no-await-in-loop
-      for (const segment of segments) segment.out = await translateText(segment.text, to);
+      const whole = await translateText(joined, to);
+      const distributed = splitTranslationByWords(whole, counts);
+      if (distributed) {
+        segments.forEach((segment, index) => { segment.out = distributed[index]; });
+      } else {
+        // eslint-disable-next-line no-await-in-loop
+        for (const segment of segments) segment.out = await translateText(segment.text, to);
+      }
       // Correcciones al traducir al español (el traductor, sin contexto, falla con "rigged"):
       // "rigged" = "amañado/a" (no "amparado"), concordancia con "liga", y "es amañada" -> "está amañada".
       if (to === 'es') {
@@ -829,7 +859,7 @@ export async function translateImageToCanvas(
       const y1 = dir === 'above' ? Math.max(0, Math.round(a.y0) - gapPx) : Math.min(canvas.height, Math.round(a.y1) + reach);
       if (y1 - y0 < 12 || canvas.width - x0 < 20) continue;
       // eslint-disable-next-line no-await-in-loop
-      const found = (await ocrRegion(canvas, { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 }, a.med)).filter(
+      const found = (await ocrRegion(canvas, { x: x0, y: y0, w: canvas.width - x0, h: y1 - y0 }, a.med, from)).filter(
         (wd) => wd.h <= canvas.height * 0.12 && wd.w <= canvas.width * 0.9
       );
       for (const g of groupWordLines(found, true)) {

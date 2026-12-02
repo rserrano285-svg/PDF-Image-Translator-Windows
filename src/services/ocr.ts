@@ -1,5 +1,27 @@
 import { createWorker } from 'tesseract.js';
 
+const TESSERACT_LANGS: Record<string, string> = {
+  es: 'spa', en: 'eng', fr: 'fra', de: 'deu', it: 'ita', pt: 'por',
+  nl: 'nld', pl: 'pol', ru: 'rus', zh: 'chi_sim', ja: 'jpn', ko: 'kor',
+  ar: 'ara', tr: 'tur', hi: 'hin', sv: 'swe',
+};
+
+/** Idiomas que se prueban cuando el usuario no indica el origen. */
+function autoLanguages(): string[] {
+  const configured = (process.env.REACT_APP_OCR_AUTO_LANGS ?? 'eng,spa')
+    .split(',')
+    .map((code) => code.trim())
+    .filter(Boolean);
+  return configured.length ? configured : ['eng', 'spa'];
+}
+
+/** Códigos de Tesseract para un idioma de origen (o varios en modo automático). */
+export function ocrLanguages(source = 'auto'): string[] {
+  if (source === 'auto') return autoLanguages();
+  const code = TESSERACT_LANGS[source];
+  return [code ?? 'eng'];
+}
+
 export interface OcrLine {
   str: string;
   x: number;
@@ -34,8 +56,11 @@ function toBlob(image: Blob | HTMLCanvasElement): Promise<Blob> {
       });
 }
 
-export async function ocrImage(image: Blob | HTMLCanvasElement, options?: { psm?: string }): Promise<OcrResult> {
-  const worker = await createWorker('eng');
+export async function ocrImage(
+  image: Blob | HTMLCanvasElement,
+  options?: { psm?: string; source?: string }
+): Promise<OcrResult> {
+  const worker = await createWorker(ocrLanguages(options?.source ?? 'auto'));
   try {
     // psm '6' = un bloque de texto; ayuda con títulos de una o dos líneas.
     if (options?.psm) await worker.setParameters({ tessedit_pageseg_mode: options.psm } as never);
