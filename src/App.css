@@ -149,7 +149,7 @@ html.dark .preview { background: #101825; }
 .upload-icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 9px; background: rgba(59, 130, 246, 0.14); color: var(--brand-2); font-size: 1.2rem; font-weight: 700; }
 
 .footer { width: 100%; display: flex; justify-content: center; gap: .8rem; flex-wrap: wrap; margin-top: 1.5rem; }
-.footer-text { color: var(--muted); font-size: .78rem; text-align: center; }
+.footer-text { color: var(--muted); font-size: .95rem; text-align: center; }
 .footer-text a { color: var(--brand-2); text-decoration: none; }
 .footer-text a:hover { text-decoration: underline; }
 .footer-text a[href*="paypal"] { color: #f472b6; }
