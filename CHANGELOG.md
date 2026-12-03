@@ -6,6 +6,14 @@ Convención de versiones RS App: cada cambio visible se etiqueta con una V y se 
 
 - «Detectar idioma» usa ahora el mismo estilo que el selector «Traducir a» (mismo borde, relleno y redondeo).
 
+## Características — Caja de color, raya decorativa y control de tamaño (2026-12-03)
+
+- **Caja de color**: el programa detecta si el texto está sobre una capa/liso y conserva la caja con su color original. La caja crece hasta 35 % más ancho para que quepa el texto español; si aun así no cabe, se achica la letra (igual que hace Google).
+- **Raya decorativa**: se detecta la raya fina debajo del titular y el texto se limita para quedarse por encima de ella, sin tacharla.
+- **Tamaño**: el titular grande conserva el tamaño del original con poca holgura vertical. El texto pequeño sigue un poco más grande, como se pidió antes.
+- **Marcas RS-Pdf/Confidential**: se añadieron patrones en `isHandleOrBrand` para que “RS‑Pdf”, “Confidential” y marcas similares no se envíen al traductor.
+- Pruebas de regresión actualizadas: suite **15/15**.
+
 ## Corrección — Frases partidas y texto superpuesto (2026-12-03)
 
 - El OCR partía una misma frase en dos bloques («You see where» / «done better or taken a different»), que se dibujaban encimados. Ahora los bloques contiguos sin signo de puntuación se unen **antes** de borrar y dibujar (`mergeOverlappingParagraphs`).

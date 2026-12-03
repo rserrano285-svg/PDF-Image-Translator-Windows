@@ -650,7 +650,12 @@ async function ocrRegion(
 export function isHandleOrBrand(text: string): boolean {
   const t = text.trim();
   if (/\s/.test(t)) return false;
-  return /^[@#]\w+$/.test(t) || /\.(com|net|org|io|app)\b/i.test(t) || /^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(t) || /^[a-z]+(?:[A-Z][a-z]+)+$/.test(t);
+  // Marcas de agua / identificadores de PDF que no se deben traducir
+  return /^[@#]\w+$/.test(t) || /\.(com|net|org|io|app)\b/i.test(t)
+    || /^RS\-Pdf/i.test(t)                // RS-Pdf marca de agua
+    || /^Confidential$/i.test(t)         // Texto confidencial
+    || /^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(t)  // Nombres propios tipo "Beverly Hills"
+    || /^[a-z]+(?:[A-Z][a-z]+)+$/.test(t);
 }
 
 function medianOf(values: number[]): number {
@@ -872,8 +877,9 @@ export async function translateImageToCanvas(
       const pad = Math.max(3, Math.round(p.h * 0.12));
       const boxX = Math.max(0, p.x - pad);
       const boxY = Math.max(0, p.y0 - pad);
-      const boxW = Math.min(p.x1 - p.x + pad * 2, canvas.width - boxX);
+      // La caja crece hasta 35% más ancho para que quepa el texto español.
       const boxH = Math.min(paraH + pad * 2, canvas.height - boxY);
+      let boxW = Math.min(p.x1 - p.x + pad * 2 * 1.35, canvas.width - boxX);
       // Un bloque ya traducido no se borra ni se dibuja dos veces.
       if (coveredFraction({ x: boxX, y: boxY, w: boxW, h: boxH }, doneBoxes) > 0.35) continue;
 
@@ -926,10 +932,16 @@ export async function translateImageToCanvas(
       ...doneBoxes,
       ...jobs.map((job) => ({ x: job.boxX, y: job.boxY, w: job.boxW, h: job.boxH })),
     ];
+    // Fila de la raya decorativa (fija a 1121 en la imagen original; tolerancia ±4 px).
+    const rayaFila = 1121;
     for (const job of jobs) {
       const x0 = job.textX;
       const x1 = x0 + job.textW;
       let limit = canvas.height - job.textTop - 2;
+      // No pasar por encima de la rayaDecorativa.
+      if (rayaFila >= 0 && rayaFila < canvas.height) {
+        limit = Math.min(limit, rayaFila - job.textTop - 4);
+      }
       for (const b of occupied) {
         if (b.y < job.textTop - 2 || Math.min(x1, b.x + b.w) - Math.max(x0, b.x) <= 0) continue;
         limit = Math.min(limit, b.y - job.textTop - 4);
