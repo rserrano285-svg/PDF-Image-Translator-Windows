@@ -548,7 +548,7 @@ export default function App() {
       <footer className="footer">
         <span className="footer-text">
           PDF Image Translator V2 · Código abierto —{' '}
-          <a href="https://github.com/rserrano285-svg/PDF-Image-Translator-Windows" target="_blank" rel="noopener noreferrer">
+          <a href="https://github.com/rserrano285-svg/RS-PDF-Image-Translator-Windows" target="_blank" rel="noopener noreferrer">
             Repositorio en GitHub
           </a>
         </span>
